@@ -15,6 +15,7 @@ import type { ExecutionViewportVerification } from "../browser/embedded-browser.
 import type { AuthAssetDownloader } from "../orc/asset-store.js";
 import type { Rect } from "../orc/contracts.js";
 import { logClientError, logClientEvent } from "../main-error-log.js";
+import type { CampaignRecovery } from "./campaign-recovery.js";
 import { CampaignJobApi } from "./campaign-job-api.js";
 import { CampaignScriptLoader, type CampaignScriptPullOutcome } from "./campaign-script-loader.js";
 import {
@@ -143,7 +144,8 @@ export class CampaignJobExecutor {
     private readonly host: CampaignJobBrowserHost,
     private readonly runner: AuthScriptRunner = new AuthScriptRunner(),
     private readonly idempotency: JobAttemptIdempotencyStore = new JobAttemptIdempotencyStore(),
-    private readonly downloadAsset?: AuthAssetDownloader
+    private readonly downloadAsset?: AuthAssetDownloader,
+    private readonly recovery?: CampaignRecovery
   ) {}
 
   getIdempotencyStore(): JobAttemptIdempotencyStore {
@@ -605,13 +607,24 @@ export class CampaignJobExecutor {
           inputValues: bindings.values,
           jobId: claim.job_id,
           attemptId: claim.attempt_id,
-          onVisualStepFailure: async ({ stepIndex }) => {
+          onVisualStepFailure: async ({ stepIndex, stepId, canRetry, deadline, orc }) => {
             visualFailureShot = await this.captureVariantFailureScreenshot(claim, "ORC_ERROR", {
               variant: variant ?? undefined,
               screenshotRole: isVariantGroup ? "variant_failure" : "failure",
               failedStep: stepIndex,
             });
-            return "unresolved";
+            if (!this.recovery || !canRetry || !account.siteUrl ||
+                (visualFailureShot as FailureScreenshotArtifact | null)?.status !== "captured") return "unresolved";
+            return this.recovery.recover({
+              claim, stepId, orc, deadline, siteUrl: account.siteUrl, signal: abort.signal,
+              settleAfterClick: () => waitForBoundedUiSettle({ webContents }),
+              checkLease: async () => (await this.api.progress(claim.job_id, {
+                attempt_id: claim.attempt_id,
+                lease_token: claim.lease_token,
+                message: "executing",
+                step: `steps=${stepIndex}`,
+              })).ok,
+            });
           },
           onProgress: (ev) => {
             if (ev.kind === "step_phase") {
@@ -876,7 +889,7 @@ export class CampaignJobExecutor {
               : {}),
           },
           draftVerified: true,
-          preCapturedScreenshots: successShot ? [successShot] : [],
+          preCapturedScreenshots: [visualFailureShot, successShot].filter((shot): shot is FailureScreenshotArtifact => shot !== null),
           attemptedVariants,
           selectedVariant: variant ?? undefined,
         });

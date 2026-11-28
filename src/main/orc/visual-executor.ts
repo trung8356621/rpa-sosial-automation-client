@@ -103,8 +103,14 @@ export class VisualOrcExecutor {
     }
   }
 
+  async captureRecoveryFrame() {
+    const capture = await this.host.capture();
+    return { ...capture, bytes: this.host.captureBuffer(capture.id) };
+  }
+
   async executeVisualStep(params: {
     payload: Payload;
+    recoveryTarget?: { x: number; y: number; width: number; height: number; url: string; zoom: number; frameBytes?: Buffer; canDispatch: () => boolean };
     template: Buffer;
     text?: string;
     stepId?: string;
@@ -117,6 +123,23 @@ export class VisualOrcExecutor {
   }): Promise<VisualStepOutcome> {
     const { payload, template, text, stepId, stepName, authorizedSiteUrl, signal, onPhase } = params;
     const action = payload.action;
+
+    if (payload.targetSource === "recovery_runtime") {
+      const point = params.recoveryTarget;
+      if (action !== "CLICK_TARGET" || payload.target || !point || !point.canDispatch() || signal?.aborted ||
+          ![point.x, point.y, point.width, point.height].every(Number.isSafeInteger) ||
+          point.x < 0 || point.y < 0 || point.x >= point.width || point.y >= point.height) {
+        return { kind: "error", message: "Invalid Recovery click target" };
+      }
+      const frame = await this.host.capture();
+      if (signal?.aborted || !point.canDispatch() || frame.url !== point.url || frame.zoom !== point.zoom ||
+          frame.width !== point.width || frame.height !== point.height ||
+          (point.frameBytes && !point.frameBytes.equals(this.host.captureBuffer(frame.id)))) {
+        return { kind: "error", message: "Recovery viewport or lease changed" };
+      }
+      this.host.click(point.x, point.y, frame.width, frame.height);
+      return { kind: "ok", action };
+    }
 
     if (action === "TYPE_ONLY") {
       if (!text) return { kind: "error", message: "TYPE_ONLY thiếu text" };

@@ -23,6 +23,7 @@ import { AuthScriptRunner } from "./auth/auth-script-runner.js";
 import { BrowserOpenOrchestrator } from "./auth/browser-open-orchestrator.js";
 import { AuthContextFinder } from "./auth/auth-context-finder.js";
 import { CampaignJobApi } from "./jobs/campaign-job-api.js";
+import { CampaignRecovery } from "./jobs/campaign-recovery.js";
 import { CampaignJobExecutor } from "./jobs/campaign-job-executor.js";
 import { JobAttemptIdempotencyStore } from "./jobs/idempotency.js";
 import { CampaignJobWorker } from "./jobs/campaign-job-worker.js";
@@ -389,7 +390,9 @@ async function bootstrap() {
       scriptLoader,
       jobHost,
       new AuthScriptRunner(),
-      attemptStore
+      attemptStore,
+      undefined,
+      new CampaignRecovery(connection)
     );
     campaignJobWorker = new CampaignJobWorker(
       connection,

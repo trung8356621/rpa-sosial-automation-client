@@ -93,6 +93,8 @@ export class AuthScriptRunner {
       code: string;
       canRetry: boolean;
       deadline: number;
+      stepId: string;
+      orc: VisualOrcExecutor;
     }) => Promise<"verified" | "unresolved" | "unresolved_after_handler">;
   }): Promise<AuthRunOutcome> {
     const { webContents, release, account, signal } = params;
@@ -382,7 +384,7 @@ export class AuthScriptRunner {
               const canRetry = payload.action === "WAIT_VERIFY";
               let recovery: "verified" | "unresolved" | "unresolved_after_handler";
               try {
-                recovery = await params.onVisualStepFailure({ stepIndex: i, code: failureCode, canRetry, deadline });
+                recovery = await params.onVisualStepFailure({ stepIndex: i, code: failureCode, canRetry, deadline, stepId: typeof step.id === "string" && step.id ? step.id : `step-${i}`, orc });
               } catch {
                 logClientEvent("VISUAL_STEP_FAILURE_CALLBACK_FAILED", { stepIndex: i, code: failureCode });
                 recovery = "unresolved_after_handler";

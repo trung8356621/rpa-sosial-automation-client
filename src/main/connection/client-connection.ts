@@ -390,7 +390,8 @@ export class ClientConnection {
     subpath: string,
     method: "GET" | "POST",
     body?: Record<string, unknown>,
-    extraHeaders?: Record<string, string>
+    extraHeaders?: Record<string, string>,
+    signal?: AbortSignal
   ): Promise<Record<string, unknown>> {
     const key = this.credentials.getKey();
     if (!key) {
@@ -415,6 +416,7 @@ export class ClientConnection {
     const res = await fetch(url, {
       method,
       headers,
+      signal,
       body: body ? JSON.stringify(body) : undefined,
     });
 

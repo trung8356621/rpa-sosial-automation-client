@@ -51,6 +51,7 @@ export type Payload = {
   inputMethod?: "keyboard" | "clipboard";
   files?: string[];
   target?: VisualTarget;
+  targetSource?: "recovery_runtime";
   method?: "auto" | "image" | "ocr";
   deltaY?: number;
   timeoutMs?: number;
