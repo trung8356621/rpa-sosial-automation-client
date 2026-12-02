@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { WebContentsView, screen, session, type BrowserWindow, type WebContents } from "electron";
 import type { BrowserProfile, BrowserViewState, ExecutionStatus, SessionSignal } from "../../shared/contracts.js";
 import type { ProfileManager } from "./profile-manager.js";
@@ -36,6 +37,8 @@ export type { ExecutionViewportVerification };
 export class EmbeddedBrowser {
   private view: WebContentsView | null = null;
   private activeBrowserId: string | null = null;
+  /** Live Electron session partition for the mounted WebContentsView (never cookies/tokens). */
+  private activePartition: string | null = null;
   private currentUrl = "";
   private isLoading = false;
   private visible = false;
@@ -127,6 +130,46 @@ export class EmbeddedBrowser {
 
   getActiveBrowserId(): string | null {
     return this.activeBrowserId;
+  }
+
+  /** Actual Chromium partition string for the mounted view, or null when no browser is open. */
+  getActivePartition(): string | null {
+    return this.activePartition;
+  }
+
+  /**
+   * Opaque stable session identity derived from real partition + browser id.
+   * Safe for CLI/evidence (no cookies/credentials). Changes only when session ownership changes.
+   */
+  getSessionIdentity(): string | null {
+    if (!this.activePartition || !this.activeBrowserId) return null;
+    return createHash("sha256")
+      .update(`${this.activeBrowserId}|${this.activePartition}`)
+      .digest("hex")
+      .slice(0, 24);
+  }
+
+  /** Internal session metadata for QA verification (no secrets). */
+  getSessionMetadata(): {
+    activeBrowserId: string | null;
+    partition: string | null;
+    sessionIdentity: string | null;
+    source: "profile" | "qa_fixture" | "none";
+  } {
+    const partition = this.activePartition;
+    const activeBrowserId = this.activeBrowserId;
+    const source =
+      !partition || !activeBrowserId
+        ? "none"
+        : activeBrowserId === "__qa_mcp_fixture__"
+          ? "qa_fixture"
+          : "profile";
+    return {
+      activeBrowserId,
+      partition,
+      sessionIdentity: this.getSessionIdentity(),
+      source,
+    };
   }
 
   setAuthOrchestrator(orchestrator: BrowserOpenOrchestrator | null): void {
@@ -379,6 +422,7 @@ export class EmbeddedBrowser {
     });
     this.view = view;
     this.activeBrowserId = "__qa_mcp_fixture__";
+    this.activePartition = partition;
     this.lastError = null;
     const wc = view.webContents;
     wc.setZoomFactor(EXECUTION_VIEWPORT.zoom);
@@ -442,6 +486,7 @@ export class EmbeddedBrowser {
 
     this.view = view;
     this.activeBrowserId = browserId;
+    this.activePartition = profile.partition;
     this.lastError = null;
     await this.profileManager.setStatus(browserId, "running");
 
@@ -839,6 +884,7 @@ export class EmbeddedBrowser {
       if (this.activeBrowserId) {
         await this.profileManager.setStatus(this.activeBrowserId, "stopped");
         this.activeBrowserId = null;
+        this.activePartition = null;
         this.notify();
         void this.syncService.syncAll();
       }
@@ -875,6 +921,7 @@ export class EmbeddedBrowser {
     this.isLoading = false;
     this.visible = false;
     this.lastError = null;
+    this.activePartition = null;
 
     if (stoppingId) {
       await this.profileManager.setStatus(stoppingId, "stopped");

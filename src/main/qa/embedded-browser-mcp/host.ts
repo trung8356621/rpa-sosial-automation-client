@@ -110,7 +110,9 @@ export class ClientEmbeddedBrowserMcpHost {
           title: wc.getTitle(),
           bounds: this.embedded.getBounds(),
           zoom: wc.getZoomFactor(),
-          partition: null as string | null,
+          partition: this.embedded.getActivePartition(),
+          sessionIdentity: this.embedded.getSessionIdentity(),
+          sessionMeta: this.embedded.getSessionMetadata(),
           automationLock: st.automationLock,
           observeOnly: this.campaignOwnsInput(),
         },
@@ -122,6 +124,7 @@ export class ClientEmbeddedBrowserMcpHost {
     this.assertBrowser(browserId, generation);
     const wc = this.requireLive();
     const st = this.embedded.getViewState();
+    const sessionMeta = this.embedded.getSessionMetadata();
     return {
       id: BROWSER_ID,
       app: "client",
@@ -135,6 +138,9 @@ export class ClientEmbeddedBrowserMcpHost {
       zoom: wc.getZoomFactor(),
       isDestroyed: wc.isDestroyed(),
       isFocused: wc.isFocused(),
+      partition: sessionMeta.partition,
+      sessionIdentity: sessionMeta.sessionIdentity,
+      sessionMeta,
       automationLock: st.automationLock,
       observeOnly: this.campaignOwnsInput(),
       sessionExpiresAt: new Date(this.security.expiresAt).toISOString(),
@@ -368,7 +374,15 @@ export class ClientEmbeddedBrowserMcpHost {
       })()`,
       true,
     );
-    return { ...probe, generation: this.generation, instanceId: this.instanceId };
+    const sessionMeta = this.embedded.getSessionMetadata();
+    return {
+      ...probe,
+      generation: this.generation,
+      instanceId: this.instanceId,
+      partition: sessionMeta.partition,
+      sessionIdentity: sessionMeta.sessionIdentity,
+      sessionMeta,
+    };
   }
 
   private assertBrowser(browserId: string, generation?: number) {

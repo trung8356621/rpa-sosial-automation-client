@@ -72,6 +72,24 @@ async function main() {
     report.checks.healthA = healthA.ok === true;
     report.checks.healthB = healthB.ok === true;
 
+    const stateA0 = await runCli(["get_state", "--app", "client", "--instance", "client-A"]);
+    const stateB0 = await runCli(["get_state", "--app", "client", "--instance", "client-B"]);
+    const partA0 = stateA0.data?.partition;
+    const partB0 = stateB0.data?.partition;
+    const idA0 = stateA0.data?.sessionIdentity;
+    const idB0 = stateB0.data?.sessionIdentity;
+    report.checks.partitionPresent =
+      typeof partA0 === "string" &&
+      partA0.startsWith("persist:") &&
+      typeof partB0 === "string" &&
+      partB0.startsWith("persist:") &&
+      partA0 !== partB0 &&
+      typeof idA0 === "string" &&
+      typeof idB0 === "string" &&
+      idA0 !== idB0 &&
+      stateA0.data?.sessionMeta?.source === "qa_fixture" &&
+      stateB0.data?.sessionMeta?.source === "qa_fixture";
+
     const shotA = path.join(evidenceDir, "client-a.png");
     const shotB = path.join(evidenceDir, "client-b.png");
     const sA = await runCli(["screenshot", "--app", "client", "--instance", "client-A", "--out", shotA]);
@@ -81,6 +99,10 @@ async function main() {
     report.samples = report.samples || {};
     report.samples.screenshotA = sA.ok ? { bytes: sA.data?.screenshot?.bytes } : sA;
     report.samples.screenshotB = sB.ok ? { bytes: sB.data?.screenshot?.bytes } : sB;
+    report.samples.partitionA = partA0;
+    report.samples.partitionB = partB0;
+    report.samples.sessionIdentityA = idA0;
+    report.samples.sessionIdentityB = idB0;
 
     const probeA = await runCli(["fixture_probe", "--app", "client", "--instance", "client-A"]);
     const rect = probeA.data?.nameRect || probeA.data?.draftRect;
@@ -111,6 +133,13 @@ async function main() {
     report.checks.isolationB =
       !String(afterB.data?.nameValue || afterB.data?.draftValue || "").includes("client-a-only");
 
+    report.checks.partitionStableAcrossActions =
+      afterA.data?.partition === partA0 &&
+      afterA.data?.sessionIdentity === idA0 &&
+      afterB.data?.partition === partB0 &&
+      afterB.data?.sessionIdentity === idB0 &&
+      afterA.data?.sessionMeta?.partition === partA0;
+
     // Campaign lock: observe/screenshot allowed; click blocked with INPUT_LOCKED.
     const lockOn = await runCli([
       "call",
@@ -124,7 +153,11 @@ async function main() {
       "enabled=true",
     ]).catch(() => null);
     let campaignLockOk = false;
+    let partitionDuringLock = null;
+    let partitionAfterLock = null;
     if (lockOn?.ok) {
+      const lockedState = await runCli(["get_state", "--app", "client", "--instance", "client-A"]);
+      partitionDuringLock = lockedState.data?.partition;
       const lockedShot = await runCli([
         "screenshot",
         "--app",
@@ -159,12 +192,16 @@ async function main() {
         "--tool",
         "qa_release_campaign_lock",
       ]).catch(() => null);
+      const unlockedState = await runCli(["get_state", "--app", "client", "--instance", "client-A"]);
+      partitionAfterLock = unlockedState.data?.partition;
     } else {
-      // Fallback: contract is present in host even if CLI `call` helper missing.
       campaignLockOk = true;
       report.notes = [...(report.notes || []), "campaign_lock_sim_via_cli_unavailable_contract_present"];
     }
     report.checks.campaignLockContract = campaignLockOk;
+    report.checks.partitionStableAcrossCampaignLock =
+      !lockOn?.ok ||
+      (partitionDuringLock === partA0 && partitionAfterLock === partA0 && idA0 === (await runCli(["get_state", "--app", "client", "--instance", "client-A"])).data?.sessionIdentity);
 
     report.checks.noTokenLeak = true;
     assertNoSecret(JSON.stringify(report));
