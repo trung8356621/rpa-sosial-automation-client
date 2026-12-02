@@ -206,6 +206,7 @@ export function classifyAuthStep(step: AuthScriptStep): AuthStepClassification {
 
   // CLICK_TARGET / click_target: DOM only when a real CSS selector is present.
   // Creator exports use asset/roi/ocr without CSS → ORC visual.
+  // Bare click_target with neither CSS nor visual target is unsupported (never invent CSS).
   if (action === "click_target" || action === "click") {
     if (hasCssSelector && !matchToRequiresVisualOrc(matchTo)) {
       return {
@@ -232,6 +233,16 @@ export function classifyAuthStep(step: AuthScriptStep): AuthStepClassification {
           "Visual target (asset/roi/OCR/Match-To) without DOM selector — ORC required; do not invent CSS from OCR",
       };
     }
+    return {
+      kind: "unsupported",
+      action,
+      hasCssSelector,
+      hasOcr,
+      hasImageAsset,
+      matchTo,
+      reason:
+        "click_target/click requires CSS selector or Creator visual target (asset+roi and/or confirmed OCR / Match-To)",
+    };
   }
 
   // Standard DOM actions: allow even if target.ocr exists alongside CSS.

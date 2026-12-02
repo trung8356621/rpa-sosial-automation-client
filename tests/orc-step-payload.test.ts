@@ -37,6 +37,42 @@ test("authStepToVisualPayload preserves Creator CLICK_TARGET schema", () => {
   assert.equal(effectiveMatchTo(p!), "top");
 });
 
+test("E20 Registry image-only CLICK_TARGET maps to visual payload without CSS", () => {
+  const p = authStepToVisualPayload({
+    id: "7a08d148-94b3-4104-9ead-6c71288ded9e",
+    version: 1,
+    name: "E20 position click",
+    action: "CLICK_TARGET",
+    method: "image",
+    threshold: 0.9,
+    timeoutMs: 8000,
+    target: {
+      asset: "81dc0cc0-978b-4619-ad55-48a7df1b2b7a.png",
+      roi: { x: 0, y: 0, width: 220, height: 72 },
+      environment: { width: 1024, height: 560, zoom: 1 },
+      matchTo: "none",
+    },
+  });
+  assert.ok(p);
+  assert.equal(p!.action, "CLICK_TARGET");
+  assert.equal(p!.method, "image");
+  assert.equal(p!.target?.asset, "81dc0cc0-978b-4619-ad55-48a7df1b2b7a.png");
+  assert.equal(p!.target?.roi?.width, 220);
+  assert.equal(p!.target?.matchTo, "none");
+  assert.equal(p!.target?.ocr, undefined);
+});
+
+test("Bare CLICK_TARGET without target does not invent visual payload asset", () => {
+  const p = authStepToVisualPayload({
+    id: "7a08d148-94b3-4104-9ead-6c71288ded9e",
+    action: "CLICK_TARGET",
+    name: "E20 position click",
+  });
+  assert.ok(p);
+  assert.equal(p!.action, "CLICK_TARGET");
+  assert.equal(p!.target, undefined);
+});
+
 test("OrcAssetStore caches verified bytes and rejects sha mismatch", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "orc-assets-"));
   try {

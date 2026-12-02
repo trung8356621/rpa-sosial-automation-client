@@ -123,6 +123,61 @@ test("Image Match-To without CSS → orc_visual (no CSS invention)", () => {
   assert.equal(resolveDomSelector(step), "");
 });
 
+test("E20-shaped image-only CLICK_TARGET (asset+roi, matchTo none, no OCR) → orc_visual", () => {
+  const step = {
+    id: "7a08d148-94b3-4104-9ead-6c71288ded9e",
+    version: 1,
+    name: "E20 position click",
+    action: "CLICK_TARGET",
+    method: "image",
+    threshold: 0.9,
+    timeoutMs: 8000,
+    target: {
+      asset: "81dc0cc0-978b-4619-ad55-48a7df1b2b7a.png",
+      roi: { x: 0, y: 0, width: 220, height: 72 },
+      environment: { width: 1024, height: 560, zoom: 1 },
+      matchTo: "none",
+    },
+  };
+  const c = classifyAuthStep(step);
+  assert.equal(c.kind, "orc_visual");
+  assert.equal(c.hasCssSelector, false);
+  assert.equal(c.hasImageAsset, true);
+  assert.equal(c.hasOcr, false);
+  assert.equal(resolveDomSelector(step), "");
+});
+
+test("Bare CLICK_TARGET without CSS or visual target → unsupported (not DOM)", () => {
+  const step = {
+    id: "7a08d148-94b3-4104-9ead-6c71288ded9e",
+    version: 1,
+    name: "E20 position click",
+    action: "CLICK_TARGET",
+  };
+  const c = classifyAuthStep(step);
+  assert.equal(c.kind, "unsupported");
+  assert.equal(c.hasCssSelector, false);
+  assert.match(c.reason, /CSS selector or Creator visual target/i);
+});
+
+test("DOM click with CSS still classifies as dom", () => {
+  const c = classifyAuthStep({
+    action: "click",
+    selector: "#qa-increment",
+  });
+  assert.equal(c.kind, "dom");
+  assert.equal(c.hasCssSelector, true);
+});
+
+test("DOM fill without selector still unsupported", () => {
+  const c = classifyAuthStep({
+    action: "fill",
+    variable_key: "user_login",
+  });
+  assert.equal(c.kind, "unsupported");
+  assert.match(c.reason, /CSS selector/);
+});
+
 test("sanitizeStepMeta never includes OCR text / secrets", () => {
   const meta = sanitizeStepMeta(creatorOcrStep(), 0);
   const raw = JSON.stringify(meta);
