@@ -51,7 +51,9 @@ export function flattenJobInput(input: Record<string, unknown>): Record<string, 
         .map((v) => String(v).trim())
         .filter(Boolean);
       if (items.length > 0) {
-        out[key] = JSON.stringify(items);
+        // Prefer comma-joined list so UPLOAD_FILE / verifiers can split without JSON.parse.
+        // coerceAttachmentNames still accepts JSON array strings for compatibility.
+        out[key] = items.join(",");
       }
       continue;
     }

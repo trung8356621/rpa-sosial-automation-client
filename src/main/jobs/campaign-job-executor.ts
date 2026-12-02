@@ -37,7 +37,7 @@ import {
 } from "./business-verification.js";
 import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bindings.js";
 import { waitForBoundedUiSettle } from "./ui-settle.js";
-import { verifySandboxGroupPost } from "./sandbox-post-verify.js";
+import { coerceAttachmentNames, verifySandboxGroupPost } from "./sandbox-post-verify.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
 
 export type CampaignJobBrowserHost = {
@@ -929,15 +929,20 @@ export class CampaignJobExecutor {
             bindings.values.group ?? bindings.values.group_key ?? bindings.values.group_url ?? ""
           ).trim();
           const mediaRaw = bindings.values.media_files ?? bindings.values.files ?? bindings.values.images;
-          const attachmentNames = Array.isArray(mediaRaw)
-            ? mediaRaw.map((x) => String(x))
-            : typeof mediaRaw === "string" && mediaRaw.trim()
-              ? mediaRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
-              : [];
+          const attachmentNames = coerceAttachmentNames(mediaRaw);
+          const expectedAuthor = String(
+            bindings.values.author ??
+              bindings.values.account_name ??
+              bindings.values.username ??
+              account.username ??
+              account.email ??
+              ""
+          ).trim();
           sandboxPost = await verifySandboxGroupPost({
             webContents,
             postText,
             groupHint: groupHint || null,
+            expectedAuthor: expectedAuthor || null,
             attachmentNames,
           });
           if (!sandboxPost.verified) {
@@ -1066,6 +1071,7 @@ export class CampaignJobExecutor {
                   post_url: sandboxPost.post_url,
                   post_id: sandboxPost.post_id,
                   group: sandboxPost.group,
+                  author: sandboxPost.author,
                   sandbox_post: sandboxPost,
                 }
               : {}),
