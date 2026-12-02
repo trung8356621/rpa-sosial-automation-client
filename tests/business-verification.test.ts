@@ -160,6 +160,23 @@ test("agreeing aliases are accepted", () => {
   );
 });
 
+test("sandbox_post_presence aliases normalize", () => {
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [],
+      manifest: { business_verification: "qa_sandbox_post" },
+    }),
+    "sandbox_post_presence"
+  );
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [],
+      manifest: { business_verification: "sandbox_post_presence" },
+    }),
+    "sandbox_post_presence"
+  );
+});
+
 test("invalid verifier type fails closed", () => {
   const resolved = resolveBusinessVerification({
     variables: [],

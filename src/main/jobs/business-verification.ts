@@ -3,6 +3,7 @@ import type { AuthScriptVariable } from "../auth/auth-script-types.js";
 export type BusinessVerificationMode =
   | "wordpress_draft"
   | "status_execution"
+  | "sandbox_post_presence"
   | "unsupported_collection";
 
 export type BusinessVerificationFailureCode =
@@ -24,12 +25,18 @@ export type BusinessVerificationResolution =
 
 const WP_ALIASES = new Set(["wordpress_draft", "wp_draft"]);
 const STATUS_ALIASES = new Set(["status_execution", "status", "none"]);
+const SANDBOX_POST_ALIASES = new Set([
+  "sandbox_post_presence",
+  "sandbox_post",
+  "qa_sandbox_post",
+  "qa_sandbox_facebook_post",
+]);
 
 type VerifierFieldRead =
   | { kind: "absent" }
   | { kind: "invalid_type" }
   | { kind: "unsupported"; raw: string }
-  | { kind: "ok"; canonical: "wordpress_draft" | "status_execution" };
+  | { kind: "ok"; canonical: "wordpress_draft" | "status_execution" | "sandbox_post_presence" };
 
 function readVerifierField(manifest: Record<string, unknown>, key: string): VerifierFieldRead {
   // Presence-based: omitted key ≠ explicit null / empty.
@@ -53,6 +60,9 @@ function readVerifierField(manifest: Record<string, unknown>, key: string): Veri
   }
   if (STATUS_ALIASES.has(trimmed)) {
     return { kind: "ok", canonical: "status_execution" };
+  }
+  if (SANDBOX_POST_ALIASES.has(trimmed)) {
+    return { kind: "ok", canonical: "sandbox_post_presence" };
   }
   return { kind: "unsupported", raw: trimmed };
 }
@@ -124,7 +134,7 @@ export function resolveBusinessVerification(params: {
     return {
       ok: false,
       code: "BUSINESS_VERIFICATION_INVALID",
-      reason: `Unsupported verifier=${raw}; expected wordpress_draft | status_execution (aliases: wp_draft, status, none).`,
+      reason: `Unsupported verifier=${raw}; expected wordpress_draft | status_execution | sandbox_post_presence (aliases: wp_draft, status, none, sandbox_post, qa_sandbox_post).`,
     };
   }
 

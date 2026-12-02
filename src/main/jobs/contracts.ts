@@ -575,7 +575,15 @@ export function doesSiteKeyMatchSiteUrl(
   if (!keyHost || !urlHost) return true;
 
   if (rawKey === "qa_sandbox_facebook") {
-    return urlHost === "rpa-web-test.pages.dev" || urlHost.endsWith(".rpa-web-test.pages.dev");
+    if (urlHost === "rpa-web-test.pages.dev" || urlHost.endsWith(".rpa-web-test.pages.dev")) {
+      return true;
+    }
+    // E23 Sandbox QA on loopback — same platform↔site_key rule as other undotted keys.
+    if (isNonDnsNavigationHost(urlHost)) {
+      const platform = (opts?.platform ?? "").trim().toLowerCase();
+      return platform === "qa_sandbox_facebook";
+    }
+    return false;
   }
 
   const hostnameAligned = keyHost.includes(".")

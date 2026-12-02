@@ -126,6 +126,18 @@ test("2. Wrong Site / Account / Browser / Package identity is rejected fail-clos
   assert.equal(doesSiteKeyMatchSiteUrl("maytuicanvas.com", "https://baloquatang.com/"), false);
   assert.equal(doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "https://rpa-web-test.pages.dev/"), true);
   assert.equal(doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "https://facebook.com/"), false);
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "http://127.0.0.1:4173/facebook/groups/product-builders", {
+      platform: "qa_sandbox_facebook",
+    }),
+    true
+  );
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "http://127.0.0.1:4173/facebook/groups/product-builders", {
+      platform: "other",
+    }),
+    false
+  );
 
   // Logical site_key + fixed loopback URL: require platform === site_key (server eligibility).
   assert.equal(

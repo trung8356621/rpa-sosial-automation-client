@@ -37,6 +37,7 @@ import {
 } from "./business-verification.js";
 import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bindings.js";
 import { waitForBoundedUiSettle } from "./ui-settle.js";
+import { verifySandboxGroupPost } from "./sandbox-post-verify.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
 
 export type CampaignJobBrowserHost = {
@@ -872,6 +873,7 @@ export class CampaignJobExecutor {
         }
 
         let draft: Awaited<ReturnType<typeof verifyWordPressDraft>> | null = null;
+        let sandboxPost: Awaited<ReturnType<typeof verifySandboxGroupPost>> | null = null;
         if (verificationMode === "wordpress_draft") {
           // Never report WordPress draft success without live verification.
           draft = await verifyWordPressDraft({
@@ -911,6 +913,72 @@ export class CampaignJobExecutor {
               {
                 stepsExecuted,
                 output: { draft, verification_mode: verificationMode },
+                preCapturedScreenshots: failureScreenshots,
+                attemptedVariants,
+                variantMeta: variant ?? undefined,
+              }
+            );
+          }
+        }
+
+        if (verificationMode === "sandbox_post_presence") {
+          const postText = String(
+            bindings.values.post_text ?? bindings.values.text ?? bindings.values.body ?? ""
+          ).trim();
+          const groupHint = String(
+            bindings.values.group ?? bindings.values.group_key ?? bindings.values.group_url ?? ""
+          ).trim();
+          const mediaRaw = bindings.values.media_files ?? bindings.values.files ?? bindings.values.images;
+          const attachmentNames = Array.isArray(mediaRaw)
+            ? mediaRaw.map((x) => String(x))
+            : typeof mediaRaw === "string" && mediaRaw.trim()
+              ? mediaRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
+              : [];
+          sandboxPost = await verifySandboxGroupPost({
+            webContents,
+            postText,
+            groupHint: groupHint || null,
+            attachmentNames,
+          });
+          if (!sandboxPost.verified) {
+            this.host.updateExecutionStatus?.({
+              text: `${resolveExecutionLanguageLabel(variant?.language_label ?? null)} · Failed: SANDBOX_POST_NOT_VERIFIED`,
+              tone: "failed",
+            });
+            if (variant) {
+              attemptedVariants.push({
+                variant_id: variant.variant_id,
+                language_label: variant.language_label,
+                package_key: variant.package_key,
+                release_id: variant.release_id,
+                priority: variant.priority,
+                outcome: "failed",
+                code: "SANDBOX_POST_NOT_VERIFIED",
+                steps_executed: stepsExecuted,
+              });
+            }
+            const shot = await this.captureVariantFailureScreenshot(claim, "SANDBOX_POST_NOT_VERIFIED", {
+              variant: variant ?? undefined,
+              screenshotRole: isVariantGroup ? "variant_failure" : "failure",
+              failedStep: "sandbox_post_verify",
+            });
+            if (shot) {
+              failureScreenshots.push(shot);
+            }
+            return await this.reportTerminal(
+              claim,
+              "failed",
+              "SANDBOX_POST_NOT_VERIFIED",
+              `ORC xong nhưng Sandbox post chưa xác minh: ${sandboxPost.evidence}`,
+              {
+                stepsExecuted,
+                output: {
+                  verification_mode: verificationMode,
+                  post_url: sandboxPost.post_url,
+                  post_id: sandboxPost.post_id,
+                  group: sandboxPost.group,
+                  sandbox_post: sandboxPost,
+                },
                 preCapturedScreenshots: failureScreenshots,
                 attemptedVariants,
                 variantMeta: variant ?? undefined,
@@ -985,12 +1053,22 @@ export class CampaignJobExecutor {
         const successMessage =
           verificationMode === "wordpress_draft"
             ? "WordPress draft verified."
-            : "Action execution completed (status verification).";
+            : verificationMode === "sandbox_post_presence"
+              ? "Sandbox Group post verified."
+              : "Action execution completed (status verification).";
 
         return await this.reportTerminal(claim, "succeeded", "OK", successMessage, {
           stepsExecuted,
           output: {
             ...(draft ? { draft } : {}),
+            ...(sandboxPost
+              ? {
+                  post_url: sandboxPost.post_url,
+                  post_id: sandboxPost.post_id,
+                  group: sandboxPost.group,
+                  sandbox_post: sandboxPost,
+                }
+              : {}),
             verification_mode: verificationMode,
             script_id: pull.pinned.package_key,
             package_key: pull.pinned.package_key,
