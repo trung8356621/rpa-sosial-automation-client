@@ -23,9 +23,10 @@ export type SandboxBaselineSnapshot =
       message: string;
     };
 
+// Do not filter blanks here — invalid/empty ids must fail closed in validation
+// rather than silently disappearing into a shorter "valid" list.
 const BASELINE_PROBE = `(() => Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'))
-  .map((el) => (el.getAttribute('data-post-id') || '').trim())
-  .filter(Boolean))()`;
+  .map((el) => el.getAttribute('data-post-id')))()`;
 
 /**
  * Pre-submit Sandbox feed baseline. Distinguishes:
@@ -52,14 +53,28 @@ export async function snapshotSandboxBaseline(
         message: `Baseline probe returned non-array (${typeof raw})`,
       };
     }
-    const ids = raw.map((x) => String(x).trim()).filter(Boolean);
-    // Reject sparse garbage: every element must be a non-empty string id.
-    if (ids.length !== raw.length) {
-      return {
-        ok: false,
-        code: "BASELINE_INVALID",
-        message: "Baseline probe returned blank or non-string post ids",
-      };
+    // Strict: every element must already be a non-empty string post id.
+    // Never String()-coerce numbers/null/objects into fake ids.
+    const ids: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (typeof item !== "string") {
+        return {
+          ok: false,
+          code: "BASELINE_INVALID",
+          message: `Baseline probe element[${i}] must be string (got ${item === null ? "null" : typeof item})`,
+        };
+      }
+      const id = item.trim();
+      if (!id || id !== item) {
+        // Reject empty / whitespace-only / untrimmed sparse junk without silent filter.
+        return {
+          ok: false,
+          code: "BASELINE_INVALID",
+          message: `Baseline probe element[${i}] must be a non-empty trimmed post id`,
+        };
+      }
+      ids.push(id);
     }
     return { ok: true, ids };
   } catch (err) {

@@ -181,6 +181,16 @@ test("invalid baseline data is unavailable", async () => {
   if (!snap.ok) assert.equal(snap.code, "BASELINE_INVALID");
 });
 
+test("baseline rejects coerced non-string elements", async () => {
+  for (const raw of [[42], [null], [{}], ["ok", 42], ["ok", null], [""], ["  "]] as unknown[][]) {
+    const snap = await snapshotSandboxBaseline({
+      executeJavaScript: async () => raw,
+    } as never);
+    assert.equal(snap.ok, false, `expected invalid for ${JSON.stringify(raw)}`);
+    if (!snap.ok) assert.equal(snap.code, "BASELINE_INVALID");
+  }
+});
+
 test("baseline unavailable + old duplicate text fails closed", async () => {
   const evidence = await verifySandboxGroupPost({
     webContents: mockWc({
