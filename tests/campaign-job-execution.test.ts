@@ -420,3 +420,149 @@ test("executor ACK then fail closed without fake draft success", async () => {
   assert.equal(results[0]?.status, "failed");
   assert.notEqual(results[0]?.status, "succeeded");
 });
+
+test("status script without title variable succeeds without WordPress draft verification", async () => {
+  const results: Array<Record<string, unknown>> = [];
+  const progressCalls: Array<Record<string, unknown>> = [];
+  const api = {
+    ack: async () => ({ ok: true, data: null }),
+    progress: async (_id: string, body: Record<string, unknown>) => {
+      progressCalls.push(body);
+      return { ok: true, data: null };
+    },
+    result: async (_id: string, body: Record<string, unknown>) => {
+      results.push(body);
+      return { ok: true, data: null, idempotent: false };
+    },
+    claim: async () => ({ ok: true, data: null }),
+  };
+  const host = {
+    open: async () => undefined,
+    getWebContents: () => ({
+      isDestroyed: () => false,
+      getURL: () => "https://example.test/status",
+      executeJavaScript: async () => {
+        throw new Error("WP draft probe must not run for status scripts");
+      },
+    }),
+    getBounds: () => ({ x: 0, y: 0, width: 1024, height: 560 }),
+    applyViewport: () => undefined,
+    restoreViewport: () => undefined,
+    lock: async () => undefined,
+    release: async () => undefined,
+    findProfileForJob: () => ({
+      ok: true as const,
+      browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      partition: "persist:rpa-client-bbbb",
+    }),
+    loadAccount: async () => ({
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      username: "qa",
+      email: null,
+      siteUrl: "https://example.test",
+      getPassword: async () => "x",
+    }),
+  };
+  const runner = { run: async () => ({ kind: "ok" as const, stepsExecuted: 1 }) };
+  const loader = new CampaignScriptLoader(undefined, async (claim) => ({
+    kind: "ok",
+    release: parseCampaignActionRelease(
+      sampleRelease({
+        package_key: claim.script_id,
+        version: claim.script_version,
+        content_digest: CONTENT,
+        execution_digest: EXEC,
+        action_tag_key: "site.position.click",
+        manifest: {
+          result_type: "status",
+          variables: [{ key: "note", type: "string" }],
+          assets: [{ path: "roi/btn.png", sha256: "c".repeat(64) }],
+          steps: [
+            {
+              action: "CLICK_TARGET",
+              target: {
+                asset: "roi/btn.png",
+                roi: { x: 0, y: 0, width: 10, height: 10 },
+              },
+            },
+          ],
+        },
+      })
+    )!,
+    pinned: resolveClaimScriptPin(claim)!,
+  }));
+  const executor = new CampaignJobExecutor(
+    api as never,
+    loader,
+    host as never,
+    runner as never
+  );
+  const out = await executor.execute(
+    sampleClaim({
+      input: { note: "qa" },
+      script_id: "00c6ca04-0000-0000-0000-000000000001",
+    })
+  );
+  assert.equal(out.status, "succeeded");
+  assert.equal(out.code, "OK");
+  assert.equal(out.draftVerified, false);
+  assert.equal(results[0]?.status, "succeeded");
+  assert.ok(progressCalls.length >= 1, "short jobs must send at least one progress heartbeat");
+});
+
+test("collection result_type fails closed without inventing success", async () => {
+  const api = {
+    ack: async () => ({ ok: true, data: null }),
+    progress: async () => ({ ok: true, data: null }),
+    result: async () => ({ ok: true, data: null, idempotent: false }),
+    claim: async () => ({ ok: true, data: null }),
+  };
+  const host = {
+    open: async () => undefined,
+    getWebContents: () => ({ isDestroyed: () => false, getURL: () => "https://example.test" }),
+    getBounds: () => ({ x: 0, y: 0, width: 1024, height: 560 }),
+    applyViewport: () => undefined,
+    restoreViewport: () => undefined,
+    lock: async () => undefined,
+    release: async () => undefined,
+    findProfileForJob: () => ({
+      ok: true as const,
+      browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      partition: "persist:rpa-client-bbbb",
+    }),
+    loadAccount: async () => ({
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      username: "qa",
+      email: null,
+      siteUrl: "https://example.test",
+      getPassword: async () => "x",
+    }),
+  };
+  const runner = { run: async () => ({ kind: "ok" as const, stepsExecuted: 1 }) };
+  const loader = new CampaignScriptLoader(undefined, async (claim) => ({
+    kind: "ok",
+    release: parseCampaignActionRelease(
+      sampleRelease({
+        package_key: claim.script_id,
+        manifest: {
+          result_type: "collection",
+          collection_type: "feed_items",
+          variables: [],
+          assets: [],
+          steps: [{ action: "WAIT", ms: 1 }],
+        },
+      })
+    )!,
+    pinned: resolveClaimScriptPin(claim)!,
+  }));
+  const out = await new CampaignJobExecutor(
+    api as never,
+    loader,
+    host as never,
+    runner as never
+  ).execute(sampleClaim({ input: {} }));
+  assert.equal(out.status, "failed");
+  assert.equal(out.code, "BUSINESS_VERIFICATION_UNSUPPORTED");
+});

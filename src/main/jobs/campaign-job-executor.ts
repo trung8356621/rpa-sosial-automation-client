@@ -31,6 +31,7 @@ import {
 } from "./contracts.js";
 import type { FailureScreenshotArtifact } from "./failure-screenshot.js";
 import { JobAttemptIdempotencyStore, type PendingArtifactUpload } from "./idempotency.js";
+import { resolveBusinessVerificationMode } from "./business-verification.js";
 import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bindings.js";
 import { waitForBoundedUiSettle } from "./ui-settle.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
@@ -550,14 +551,17 @@ export class CampaignJobExecutor {
           });
           hostLocked = true;
           viewportVerification = await this.host.verifyExecutionViewport?.();
-          progressTimer = setInterval(() => {
+          const sendProgressHeartbeat = () => {
             void this.api.progress(claim.job_id, {
               attempt_id: claim.attempt_id,
               lease_token: claim.lease_token,
               message: "executing",
               step: `steps=${stepsExecuted}`,
             });
-          }, PROGRESS_INTERVAL_MS);
+          };
+          // Immediate lease heartbeat — short jobs finish before the 20s interval.
+          sendProgressHeartbeat();
+          progressTimer = setInterval(sendProgressHeartbeat, PROGRESS_INTERVAL_MS);
         }
 
         if (fallbackFromLanguage && variant) {
@@ -764,49 +768,78 @@ export class CampaignJobExecutor {
           });
         }
 
-        // Never report WordPress draft success without live verification.
-        const draft = await verifyWordPressDraft({
-          webContents,
-          title: titleCheck.title || bindings.values.title || "",
+        const verificationMode = resolveBusinessVerificationMode({
+          variables,
+          manifest: pull.release.manifest as Record<string, unknown>,
         });
-        if (!draft.verified) {
-          this.host.updateExecutionStatus?.({
-            text: `${resolveExecutionLanguageLabel(variant?.language_label ?? null)} · Failed: DRAFT_NOT_VERIFIED`,
-            tone: "failed",
-          });
-          if (variant) {
-            attemptedVariants.push({
-              variant_id: variant.variant_id,
-              language_label: variant.language_label,
-              package_key: variant.package_key,
-              release_id: variant.release_id,
-              priority: variant.priority,
-              outcome: "failed",
-              code: "DRAFT_NOT_VERIFIED",
-              steps_executed: stepsExecuted,
-            });
-          }
-          const shot = await this.captureVariantFailureScreenshot(claim, "DRAFT_NOT_VERIFIED", {
-            variant: variant ?? undefined,
-            screenshotRole: isVariantGroup ? "variant_failure" : "failure",
-            failedStep: "draft_verify",
-          });
-          if (shot) {
-            failureScreenshots.push(shot);
-          }
+        logClientEvent("CAMPAIGN_JOB_BUSINESS_VERIFICATION", {
+          jobId: claim.job_id,
+          attemptId: claim.attempt_id,
+          mode: verificationMode,
+          resultType: (pull.release.manifest as { result_type?: unknown }).result_type ?? "status",
+        });
+
+        if (verificationMode === "unsupported_collection") {
           return await this.reportTerminal(
             claim,
             "failed",
-            "DRAFT_NOT_VERIFIED",
-            `ORC xong nhưng WordPress draft chưa xác minh: ${draft.evidence}`,
+            "BUSINESS_VERIFICATION_UNSUPPORTED",
+            "Script result_type=collection requires collector verification — Campaign executor không có verifier này.",
             {
               stepsExecuted,
-              output: { draft },
               preCapturedScreenshots: failureScreenshots,
               attemptedVariants,
               variantMeta: variant ?? undefined,
             }
           );
+        }
+
+        let draft: Awaited<ReturnType<typeof verifyWordPressDraft>> | null = null;
+        if (verificationMode === "wordpress_draft") {
+          // Never report WordPress draft success without live verification.
+          draft = await verifyWordPressDraft({
+            webContents,
+            title: titleCheck.title || bindings.values.title || "",
+          });
+          if (!draft.verified) {
+            this.host.updateExecutionStatus?.({
+              text: `${resolveExecutionLanguageLabel(variant?.language_label ?? null)} · Failed: DRAFT_NOT_VERIFIED`,
+              tone: "failed",
+            });
+            if (variant) {
+              attemptedVariants.push({
+                variant_id: variant.variant_id,
+                language_label: variant.language_label,
+                package_key: variant.package_key,
+                release_id: variant.release_id,
+                priority: variant.priority,
+                outcome: "failed",
+                code: "DRAFT_NOT_VERIFIED",
+                steps_executed: stepsExecuted,
+              });
+            }
+            const shot = await this.captureVariantFailureScreenshot(claim, "DRAFT_NOT_VERIFIED", {
+              variant: variant ?? undefined,
+              screenshotRole: isVariantGroup ? "variant_failure" : "failure",
+              failedStep: "draft_verify",
+            });
+            if (shot) {
+              failureScreenshots.push(shot);
+            }
+            return await this.reportTerminal(
+              claim,
+              "failed",
+              "DRAFT_NOT_VERIFIED",
+              `ORC xong nhưng WordPress draft chưa xác minh: ${draft.evidence}`,
+              {
+                stepsExecuted,
+                output: { draft, verification_mode: verificationMode },
+                preCapturedScreenshots: failureScreenshots,
+                attemptedVariants,
+                variantMeta: variant ?? undefined,
+              }
+            );
+          }
         }
 
         if (variant) {
@@ -872,10 +905,16 @@ export class CampaignJobExecutor {
           }
         }
 
-        return await this.reportTerminal(claim, "succeeded", "OK", "WordPress draft verified.", {
+        const successMessage =
+          verificationMode === "wordpress_draft"
+            ? "WordPress draft verified."
+            : "Action execution completed (status verification).";
+
+        return await this.reportTerminal(claim, "succeeded", "OK", successMessage, {
           stepsExecuted,
           output: {
-            draft,
+            ...(draft ? { draft } : {}),
+            verification_mode: verificationMode,
             script_id: pull.pinned.package_key,
             package_key: pull.pinned.package_key,
             script_version: pull.pinned.version,
@@ -892,7 +931,7 @@ export class CampaignJobExecutor {
                 }
               : {}),
           },
-          draftVerified: true,
+          draftVerified: verificationMode === "wordpress_draft",
           preCapturedScreenshots: [visualFailureShot, successShot].filter((shot): shot is FailureScreenshotArtifact => shot !== null),
           attemptedVariants,
           selectedVariant: variant ?? undefined,
