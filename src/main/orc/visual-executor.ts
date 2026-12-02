@@ -647,11 +647,14 @@ export function parseUploadFileList(raw?: string): string[] {
         return parsed.map((v) => String(v).trim()).filter(Boolean);
       }
     } catch {
-      // fall through to line split
+      // fall through to delimiter split
     }
   }
+  // Campaign flattenJobInput historically joined arrays with commas; Creator
+  // literals and newer bindings may use newlines. Accept both (and ';').
+  // Do not treat "C:\..." drive letters as delimiters — only split on , ; \n.
   return trimmed
-    .split(/\r?\n/)
-    .map((s) => s.trim())
+    .split(/[\r\n,;]+/)
+    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
     .filter(Boolean);
 }

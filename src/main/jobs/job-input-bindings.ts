@@ -51,9 +51,9 @@ export function flattenJobInput(input: Record<string, unknown>): Record<string, 
         .map((v) => String(v).trim())
         .filter(Boolean);
       if (items.length > 0) {
-        // Prefer comma-joined list so UPLOAD_FILE / verifiers can split without JSON.parse.
-        // coerceAttachmentNames still accepts JSON array strings for compatibility.
-        out[key] = items.join(",");
+        // Newline-join keeps Windows absolute paths intact for UPLOAD_FILE.
+        // parseUploadFileList / coerceAttachmentNames also accept comma lists and JSON arrays.
+        out[key] = items.join("\n");
       }
       continue;
     }

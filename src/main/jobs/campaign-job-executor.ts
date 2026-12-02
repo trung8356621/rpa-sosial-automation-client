@@ -37,7 +37,11 @@ import {
 } from "./business-verification.js";
 import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bindings.js";
 import { waitForBoundedUiSettle } from "./ui-settle.js";
-import { coerceAttachmentNames, verifySandboxGroupPost } from "./sandbox-post-verify.js";
+import {
+  coerceAttachmentNames,
+  snapshotSandboxPostIds,
+  verifySandboxGroupPostWithSettle,
+} from "./sandbox-post-verify.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
 
 export type CampaignJobBrowserHost = {
@@ -705,6 +709,11 @@ export class CampaignJobExecutor {
         });
 
         let visualFailureShot: FailureScreenshotArtifact | null = null;
+        // Pre-submit identity baseline for Sandbox Group posts (new-post proof).
+        let sandboxBaselineIds: string[] | null = null;
+        if (verificationMode === "sandbox_post_presence") {
+          sandboxBaselineIds = await snapshotSandboxPostIds(webContents);
+        }
         const run = await this.runner.run({
           webContents,
           release: pull.release,
@@ -873,7 +882,7 @@ export class CampaignJobExecutor {
         }
 
         let draft: Awaited<ReturnType<typeof verifyWordPressDraft>> | null = null;
-        let sandboxPost: Awaited<ReturnType<typeof verifySandboxGroupPost>> | null = null;
+        let sandboxPost: Awaited<ReturnType<typeof verifySandboxGroupPostWithSettle>> | null = null;
         if (verificationMode === "wordpress_draft") {
           // Never report WordPress draft success without live verification.
           draft = await verifyWordPressDraft({
@@ -938,12 +947,34 @@ export class CampaignJobExecutor {
               account.email ??
               ""
           ).trim();
-          sandboxPost = await verifySandboxGroupPost({
+          if (!expectedAuthor) {
+            return await this.reportTerminal(
+              claim,
+              "failed",
+              "SANDBOX_POST_NOT_VERIFIED",
+              "Sandbox verifier yêu cầu expected author/account (username) — thiếu identity.",
+              {
+                stepsExecuted,
+                output: {
+                  verification_mode: verificationMode,
+                  evidence: "missing_expected_author",
+                },
+                preCapturedScreenshots: failureScreenshots,
+                attemptedVariants,
+                variantMeta: variant ?? undefined,
+              }
+            );
+          }
+          sandboxPost = await verifySandboxGroupPostWithSettle({
             webContents,
             postText,
             groupHint: groupHint || null,
-            expectedAuthor: expectedAuthor || null,
+            expectedAuthor,
             attachmentNames,
+            baselinePostIds: sandboxBaselineIds ?? [],
+            requireAuthor: true,
+            timeoutMs: 8_000,
+            intervalMs: 250,
           });
           if (!sandboxPost.verified) {
             this.host.updateExecutionStatus?.({

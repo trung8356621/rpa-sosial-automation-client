@@ -261,21 +261,40 @@ export class AuthScriptRunner {
             };
           }
           const payload = authStepToVisualPayload(step);
-          if (!payload?.target?.asset) {
+          if (!payload) {
             return {
               kind: "error",
               message: `Step ${i}: không map được Creator visual payload`,
               stepsExecuted,
             };
           }
-          const template = this.assetStore.resolveTemplate(templates, payload.target.asset);
-          if (!template) {
+          // Creator SCROLL/SLEEP/TYPE_ONLY are ORC actions that do not require a crop asset.
+          // VisualOrcExecutor handles them before template matching; forcing asset here blocked
+          // official Creator packages that scroll to reveal Publish (E23 text publish).
+          const assetOptional =
+            payload.action === "SCROLL" ||
+            payload.action === "SLEEP" ||
+            payload.action === "TYPE_ONLY";
+          if (!assetOptional && !payload.target?.asset) {
             return {
-              kind: "asset_unavailable",
-              code: "ASSET_MISSING",
-              message: `Step ${i}: thiếu asset binary ${payload.target.asset}`,
+              kind: "error",
+              message: `Step ${i}: không map được Creator visual payload`,
               stepsExecuted,
             };
+          }
+          let template: Buffer = Buffer.alloc(0);
+          if (!assetOptional) {
+            const assetPath = payload.target?.asset;
+            const resolved = assetPath ? this.assetStore.resolveTemplate(templates, assetPath) : null;
+            if (!resolved) {
+              return {
+                kind: "asset_unavailable",
+                code: "ASSET_MISSING",
+                message: `Step ${i}: thiếu asset binary ${assetPath ?? "(missing)"}`,
+                stepsExecuted,
+              };
+            }
+            template = resolved;
           }
           const varKey = String(step.variable_key || step.variable || "").trim();
           const text =
@@ -291,16 +310,17 @@ export class AuthScriptRunner {
           });
 
           // Per-step environment may request exact Creator size.
-          if (payload.target.environment && params.applyViewport) {
+          const stepEnv = payload.target?.environment;
+          if (stepEnv && params.applyViewport) {
             await params.applyViewport({
-              width: payload.target.environment.width,
-              height: payload.target.environment.height,
+              width: stepEnv.width,
+              height: stepEnv.height,
             });
             orc.setBounds({
               x: 0,
               y: 0,
-              width: payload.target.environment.width,
-              height: payload.target.environment.height,
+              width: stepEnv.width,
+              height: stepEnv.height,
             });
           }
 

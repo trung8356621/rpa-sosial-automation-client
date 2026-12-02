@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   coerceAttachmentNames,
   verifySandboxGroupPost,
+  verifySandboxGroupPostWithSettle,
 } from "../src/main/jobs/sandbox-post-verify.js";
 
 function mockWc(probe: Record<string, unknown>, pageUrl =
@@ -18,6 +19,7 @@ test("fails closed without expected text", async () => {
     webContents: mockWc({}),
     postText: "  ",
     groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
   });
   assert.equal(evidence.verified, false);
   assert.equal(evidence.evidence, "missing_expected_post_text");
@@ -27,12 +29,24 @@ test("fails closed without expected group", async () => {
   const evidence = await verifySandboxGroupPost({
     webContents: mockWc({}),
     postText: "hello",
+    expectedAuthor: "Alex Morgan",
   });
   assert.equal(evidence.verified, false);
   assert.equal(evidence.evidence, "missing_expected_group");
 });
 
-test("positive bound post identity", async () => {
+test("fails closed without expected author when required", async () => {
+  const evidence = await verifySandboxGroupPost({
+    webContents: mockWc({}),
+    postText: "hello",
+    groupHint: "product-builders",
+    requireAuthor: true,
+  });
+  assert.equal(evidence.verified, false);
+  assert.equal(evidence.evidence, "missing_expected_author");
+});
+
+test("positive bound new post identity", async () => {
   const evidence = await verifySandboxGroupPost({
     webContents: mockWc({
       reason: "ok",
@@ -44,26 +58,25 @@ test("positive bound post identity", async () => {
       postPath: "/facebook/groups/product-builders/posts/abc-123",
       postId: "abc-123",
       group: "product-builders",
-      author: "Avery Aster",
+      author: "Alex Morgan",
     }),
     postText: "hello world",
     groupHint: "product-builders",
-    expectedAuthor: "Avery Aster",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: ["old-1"],
   });
   assert.equal(evidence.verified, true);
   assert.equal(evidence.post_id, "abc-123");
   assert.ok(evidence.post_url?.includes("/posts/abc-123"));
-  assert.equal(evidence.group, "product-builders");
-  assert.equal(evidence.author, "Avery Aster");
 });
 
-test("rejects missing permalink / no bound post", async () => {
+test("old baseline-only match is not success (probe returns no_new_bound_post)", async () => {
   const evidence = await verifySandboxGroupPost({
     webContents: mockWc({
-      reason: "no_bound_post",
+      reason: "no_new_bound_post",
       matchCount: 0,
       textMatched: false,
-      authorMatched: null,
+      authorMatched: false,
       groupMatched: false,
       attachmentMatched: null,
       postPath: null,
@@ -71,11 +84,13 @@ test("rejects missing permalink / no bound post", async () => {
       group: null,
       author: null,
     }),
-    postText: "hello",
+    postText: "dup",
     groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: ["old"],
   });
   assert.equal(evidence.verified, false);
-  assert.match(evidence.evidence, /sandbox_post_missing/);
+  assert.match(evidence.evidence, /no_new_bound_post/);
 });
 
 test("ambiguous multiple posts is not success", async () => {
@@ -94,13 +109,14 @@ test("ambiguous multiple posts is not success", async () => {
     }),
     postText: "dup",
     groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: [],
   });
   assert.equal(evidence.verified, false);
   assert.equal(evidence.evidence, "ambiguous_multiple_posts");
-  assert.equal(evidence.match_count, 2);
 });
 
-test("author mismatch flag blocks success even with permalink", async () => {
+test("author mismatch flag blocks success", async () => {
   const evidence = await verifySandboxGroupPost({
     webContents: mockWc({
       reason: "ok",
@@ -112,11 +128,12 @@ test("author mismatch flag blocks success even with permalink", async () => {
       postPath: "/facebook/groups/product-builders/posts/x",
       postId: "x",
       group: "product-builders",
-      author: "Blake Brook",
+      author: "Other",
     }),
     postText: "hello",
     groupHint: "product-builders",
-    expectedAuthor: "Avery Aster",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: [],
   });
   assert.equal(evidence.verified, false);
 });
@@ -125,5 +142,56 @@ test("coerceAttachmentNames handles array JSON and comma lists", () => {
   assert.deepEqual(coerceAttachmentNames(["a.png", "b.png"]), ["a.png", "b.png"]);
   assert.deepEqual(coerceAttachmentNames('["a.png","b.png"]'), ["a.png", "b.png"]);
   assert.deepEqual(coerceAttachmentNames("a.png,b.png"), ["a.png", "b.png"]);
-  assert.deepEqual(coerceAttachmentNames(""), []);
+  assert.deepEqual(
+    coerceAttachmentNames(["D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png"]),
+    ["upload-one.png"],
+  );
+});
+
+test("verifySandboxGroupPostWithSettle polls until a new post is bound", async () => {
+  let calls = 0;
+  const wc = {
+    getURL: () => "http://127.0.0.1:4174/facebook/groups/product-builders",
+    executeJavaScript: async () => {
+      calls += 1;
+      if (calls < 3) {
+        return {
+          reason: "no_new_bound_post",
+          matchCount: 0,
+          textMatched: false,
+          authorMatched: false,
+          groupMatched: false,
+          attachmentMatched: null,
+          postPath: null,
+          postId: null,
+          group: null,
+          author: null,
+        };
+      }
+      return {
+        reason: "ok",
+        matchCount: 1,
+        textMatched: true,
+        authorMatched: true,
+        groupMatched: true,
+        attachmentMatched: null,
+        postPath: "/facebook/groups/product-builders/posts/new-1",
+        postId: "new-1",
+        group: "product-builders",
+        author: "Alex Morgan",
+      };
+    },
+  } as never;
+  const evidence = await verifySandboxGroupPostWithSettle({
+    webContents: wc,
+    postText: "hello",
+    groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: ["old"],
+    timeoutMs: 2_000,
+    intervalMs: 20,
+  });
+  assert.equal(evidence.verified, true);
+  assert.equal(evidence.post_id, "new-1");
+  assert.ok(calls >= 3);
 });

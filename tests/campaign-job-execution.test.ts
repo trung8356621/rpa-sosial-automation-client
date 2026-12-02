@@ -18,6 +18,7 @@ import {
   requireTitleBinding,
   resolveJobVariableBindings,
 } from "../src/main/jobs/job-input-bindings.js";
+import { parseUploadFileList } from "../src/main/orc/visual-executor.js";
 import { AuthScriptRunner } from "../src/main/auth/auth-script-runner.js";
 
 const CONTENT = "a".repeat(64);
@@ -196,6 +197,38 @@ test("asset downloader uses /client/scripts/asset with job fence", async () => {
   assert.equal(calls[0].body.job_id, sampleClaim().job_id);
   assert.equal(calls[0].body.asset_path, "roi/title.png");
   assert.doesNotMatch(calls[0].path, /auth/);
+});
+
+test("flattenJobInput newline-joins media_files arrays for UPLOAD_FILE", () => {
+  const flat = flattenJobInput({
+    post_text: "hello",
+    media_files: [
+      "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png",
+      "D:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png",
+    ],
+  });
+  assert.equal(flat.post_text, "hello");
+  assert.equal(
+    flat.media_files,
+    "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png\nD:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png",
+  );
+  assert.deepEqual(parseUploadFileList(flat.media_files), [
+    "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png",
+    "D:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png",
+  ]);
+});
+
+test("parseUploadFileList accepts comma-joined Campaign media_files", () => {
+  assert.deepEqual(
+    parseUploadFileList(
+      "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png,D:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png",
+    ),
+    [
+      "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png",
+      "D:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png",
+    ],
+  );
+  assert.deepEqual(parseUploadFileList('["a.png","b.png"]'), ["a.png", "b.png"]);
 });
 
 test("job input binds title variable for mayhopphat.create_post", async () => {

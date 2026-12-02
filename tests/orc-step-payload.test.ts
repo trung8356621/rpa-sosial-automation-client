@@ -73,6 +73,21 @@ test("Bare CLICK_TARGET without target does not invent visual payload asset", ()
   assert.equal(p!.target, undefined);
 });
 
+test("Creator SCROLL maps deltaY without inventing a visual asset", () => {
+  const p = authStepToVisualPayload({
+    id: "3d6dddb3-e010-4c5b-93b5-bf8f9f6f7ec5",
+    name: "Reveal publish actions",
+    action: "SCROLL",
+    deltaY: 420,
+    version: 1,
+    timeoutMs: 5000,
+  });
+  assert.ok(p);
+  assert.equal(p!.action, "SCROLL");
+  assert.equal(p!.deltaY, 420);
+  assert.equal(p!.target, undefined);
+});
+
 test("OrcAssetStore caches verified bytes and rejects sha mismatch", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "orc-assets-"));
   try {

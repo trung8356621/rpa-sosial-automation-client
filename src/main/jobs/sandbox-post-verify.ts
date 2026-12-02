@@ -15,10 +15,26 @@ export type SandboxPostEvidence = {
   evidence: string;
 };
 
+/** Snapshot post IDs currently on the Sandbox feed (pre-submit baseline). */
+export async function snapshotSandboxPostIds(webContents: WebContents): Promise<string[]> {
+  try {
+    const ids = (await webContents.executeJavaScript(
+      `(() => Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'))
+        .map((el) => (el.getAttribute('data-post-id') || '').trim())
+        .filter(Boolean))()`,
+      true
+    )) as unknown;
+    if (!Array.isArray(ids)) return [];
+    return ids.map((x) => String(x).trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Fail-closed Sandbox-only Group post presence check.
- * All evidence (text, author, group, media, permalink) must bind to the same article card.
- * Never invents success from Submit click, page-wide text, or unrelated permalinks.
+ * Evidence must bind to one article whose data-post-id matches permalink identity,
+ * and (when baseline provided) must be a post created after the baseline snapshot.
  */
 export async function verifySandboxGroupPost(params: {
   webContents: WebContents;
@@ -26,11 +42,18 @@ export async function verifySandboxGroupPost(params: {
   groupHint?: string | null;
   expectedAuthor?: string | null;
   attachmentNames?: string[];
+  /** Post IDs observed before Submit — required for new-post proof when provided. */
+  baselinePostIds?: string[] | null;
+  /** When true (default for Campaign), missing expectedAuthor fails closed. */
+  requireAuthor?: boolean;
 }): Promise<SandboxPostEvidence> {
   const expected = params.postText.trim();
   const groupHint = (params.groupHint || "").trim();
   const expectedAuthor = (params.expectedAuthor || "").trim();
+  const requireAuthor = params.requireAuthor !== false;
   const attachments = (params.attachmentNames || []).map((n) => n.trim()).filter(Boolean);
+  const baseline = new Set((params.baselinePostIds || []).map((x) => String(x).trim()).filter(Boolean));
+  const useBaseline = params.baselinePostIds != null;
 
   let pageUrl = "";
   try {
@@ -49,7 +72,7 @@ export async function verifySandboxGroupPost(params: {
     group: null,
     author: null,
     text_matched: false,
-    author_matched: expectedAuthor ? false : null,
+    author_matched: requireAuthor || expectedAuthor ? false : null,
     group_matched: groupHint ? false : null,
     attachment_matched: attachments.length ? false : null,
     match_count: 0,
@@ -58,12 +81,9 @@ export async function verifySandboxGroupPost(params: {
     ...extras,
   });
 
-  if (!expected) {
-    return empty("missing_expected_post_text");
-  }
-  if (!groupHint) {
-    return empty("missing_expected_group");
-  }
+  if (!expected) return empty("missing_expected_post_text");
+  if (!groupHint) return empty("missing_expected_group");
+  if (requireAuthor && !expectedAuthor) return empty("missing_expected_author");
 
   type Probe = {
     matchCount: number;
@@ -86,43 +106,53 @@ export async function verifySandboxGroupPost(params: {
         const groupHint = ${JSON.stringify(groupHint)};
         const expectedAuthor = ${JSON.stringify(expectedAuthor)};
         const attachments = ${JSON.stringify(attachments)};
+        const baseline = new Set(${JSON.stringify([...baseline])});
+        const useBaseline = ${JSON.stringify(useBaseline)};
         const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
         const want = norm(expected);
         const wantGroup = norm(groupHint);
         const wantAuthor = norm(expectedAuthor);
 
-        const articles = Array.from(document.querySelectorAll('article.card.post, article.post, article[data-post-id]'));
+        const articles = Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'));
         const matches = [];
+        let attachmentNearMiss = null;
 
         for (const article of articles) {
-          const textNode = article.querySelector('.published-part, .ProseMirror, [class*="published"]') || article;
-          const cardText = norm(textNode.innerText || article.innerText);
-          // Exact phrase must live inside this post card — never page-wide body.
+          const cardId = (article.getAttribute('data-post-id') || '').trim();
+          if (!cardId) continue;
+          if (useBaseline && baseline.has(cardId)) continue;
+
+          const textNode = article.querySelector('.published-part') || article;
+          const cardText = norm(textNode.innerText || '');
           if (!want || !cardText.includes(want)) continue;
 
-          const permalink = article.querySelector('a[aria-label="Post permalink"], a.post-link[href*="/posts/"]');
-          const href = permalink ? (permalink.getAttribute('href') || '') : '';
+          const permalink = article.querySelector('a[aria-label="Post permalink"]');
+          if (!permalink) continue;
+          const href = permalink.getAttribute('href') || '';
           let postPath = null;
           let postId = null;
           let group = null;
           try {
-            if (href) {
-              const u = new URL(href, location.origin);
-              if (u.origin !== location.origin) continue;
-              postPath = u.pathname + u.search;
-              const m = u.pathname.match(/\\/groups\\/([^/]+)\\/posts\\/([^/]+)/);
-              if (m) {
-                group = decodeURIComponent(m[1]);
-                postId = decodeURIComponent(m[2]);
-              }
+            const u = new URL(href, location.origin);
+            if (u.origin !== location.origin) continue;
+            postPath = u.pathname + u.search;
+            const m = u.pathname.match(/\\/groups\\/([^/]+)\\/posts\\/([^/]+)/);
+            if (m) {
+              group = decodeURIComponent(m[1]);
+              postId = decodeURIComponent(m[2]);
             }
           } catch (_) { continue; }
-          if (!postId || !group || !postPath) continue;
+          // Permalink identity must equal the card's canonical data-post-id.
+          if (!postId || !group || !postPath || postId !== cardId) continue;
           if (wantGroup && norm(group) !== wantGroup) continue;
 
           let author = null;
-          const identity = article.querySelector('.identity strong, .identity a.post-link');
-          if (identity) author = (identity.textContent || '').trim();
+          const identityStrong = article.querySelector('.identity strong');
+          if (identityStrong) author = (identityStrong.textContent || '').trim();
+          if (!author) {
+            const identityLink = article.querySelector('.identity a.post-link');
+            if (identityLink) author = (identityLink.textContent || '').trim();
+          }
           if (article.querySelector('.identity') && /anonymous/i.test(article.querySelector('.identity').innerText || '')) {
             author = 'Anonymous member';
           }
@@ -140,30 +170,40 @@ export async function verifySandboxGroupPost(params: {
               const n = norm(name);
               return labels.some((l) => l === n || l.includes(n)) || mediaText.includes(n);
             });
-            if (!attachmentMatched) continue;
+            if (!attachmentMatched) {
+              if (!attachmentNearMiss) {
+                attachmentNearMiss = { postPath, postId, group, author, attachmentMatched: false };
+              }
+              continue;
+            }
           }
 
-          matches.push({
-            postPath,
-            postId,
-            group,
-            author,
-            attachmentMatched,
-          });
+          matches.push({ postPath, postId, group, author, attachmentMatched });
         }
 
         if (matches.length === 0) {
+          if (attachmentNearMiss) {
+            return {
+              matchCount: 0,
+              textMatched: true,
+              authorMatched: wantAuthor ? true : null,
+              groupMatched: true,
+              attachmentMatched: false,
+              postPath: attachmentNearMiss.postPath,
+              postId: attachmentNearMiss.postId,
+              group: attachmentNearMiss.group,
+              author: attachmentNearMiss.author,
+              reason: 'attachment_mismatch',
+            };
+          }
           return {
             matchCount: 0,
             textMatched: false,
             authorMatched: wantAuthor ? false : null,
             groupMatched: wantGroup ? false : null,
             attachmentMatched: attachments.length ? false : null,
-            postPath: null,
-            postId: null,
-            group: null,
-            author: null,
-            reason: 'no_bound_post',
+            postPath: null, postId: null, group: null, author: null,
+            reason: useBaseline ? 'no_new_bound_post' : 'no_bound_post',
           };
         }
         if (matches.length > 1) {
@@ -173,14 +213,10 @@ export async function verifySandboxGroupPost(params: {
             authorMatched: wantAuthor ? true : null,
             groupMatched: true,
             attachmentMatched: attachments.length ? true : null,
-            postPath: null,
-            postId: null,
-            group: null,
-            author: null,
+            postPath: null, postId: null, group: null, author: null,
             reason: 'ambiguous_multiple_posts',
           };
         }
-
         const only = matches[0];
         return {
           matchCount: 1,
@@ -251,10 +287,39 @@ export async function verifySandboxGroupPost(params: {
   };
 }
 
+/**
+ * Poll Sandbox post presence after Submit.
+ * Publish can close the composer a beat after the ORC click is dispatched; a single
+ * immediate probe falsely returns no_new_bound_post. Does not re-click or retry actions.
+ */
+export async function verifySandboxGroupPostWithSettle(
+  params: Parameters<typeof verifySandboxGroupPost>[0] & {
+    timeoutMs?: number;
+    intervalMs?: number;
+  }
+): Promise<SandboxPostEvidence> {
+  const timeoutMs = Math.max(500, params.timeoutMs ?? 8_000);
+  const intervalMs = Math.max(50, params.intervalMs ?? 250);
+  const deadline = Date.now() + timeoutMs;
+  let last = await verifySandboxGroupPost(params);
+  while (!last.verified && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    last = await verifySandboxGroupPost(params);
+  }
+  return last;
+}
+
 /** Coerce Campaign media binding (array, JSON array string, or comma list) to file names. */
 export function coerceAttachmentNames(raw: unknown): string[] {
+  const toBase = (value: string): string => {
+    const trimmed = value.trim().replace(/^["']|["']$/g, "");
+    if (!trimmed) return "";
+    // Campaign often passes absolute paths; Sandbox aria-labels use the leaf name.
+    const leaf = trimmed.split(/[/\\]/).pop() || trimmed;
+    return leaf.trim();
+  };
   if (Array.isArray(raw)) {
-    return raw.map((x) => String(x).trim()).filter(Boolean);
+    return raw.map((x) => toBase(String(x))).filter(Boolean);
   }
   if (typeof raw !== "string") return [];
   const trimmed = raw.trim();
@@ -263,14 +328,14 @@ export function coerceAttachmentNames(raw: unknown): string[] {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
       if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
+        return parsed.map((x) => toBase(String(x))).filter(Boolean);
       }
     } catch {
-      /* fall through to delimiter split */
+      /* fall through */
     }
   }
   return trimmed
     .split(/[,;]/)
-    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+    .map((s) => toBase(s))
     .filter(Boolean);
 }
