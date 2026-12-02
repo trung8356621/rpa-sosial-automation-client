@@ -220,6 +220,24 @@ export class EmbeddedBrowser {
     }
   }
 
+  /** QA bridge: show/focus shell + view so capturePage has a painted surface. */
+  prepareQaCaptureSurface(): void {
+    if (this.window && !this.window.isDestroyed()) {
+      if (this.window.isMinimized()) this.window.restore();
+      this.window.show();
+      this.window.focus();
+    }
+    this.setVisible(true);
+    const wc = this.view?.webContents;
+    if (wc && !wc.isDestroyed()) {
+      try {
+        wc.focus();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   setVisible(visible: boolean): void {
     this.visible = visible;
     if (this.view) {
@@ -329,6 +347,48 @@ export class EmbeddedBrowser {
     } catch (err) {
       logClientError("Error clearing partition storage", err);
     }
+  }
+
+  /**
+   * QA-only fixture surface (Embedded Browser MCP).
+   * Creates/reuses a disposable WebContentsView with an isolated partition.
+   * Does not create SEO-OPS account bindings or Campaign profiles.
+   * Gated by caller (RPA_EMBEDDED_BROWSER_MCP=1).
+   */
+  async openQaFixtureSurface(url: string): Promise<void> {
+    if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(url) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url)) {
+      throw new Error("QA fixture surface chỉ chấp nhận loopback HTTP URL.");
+    }
+    if (this.view && this.activeBrowserId === "__qa_mcp_fixture__") {
+      await this.navigate(url);
+      this.setVisible(true);
+      return;
+    }
+    if (this.view) {
+      await this.stop();
+    }
+    const partition = `persist:rpa-client-qa-mcp-${process.pid}`;
+    const view = new WebContentsView({
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    this.view = view;
+    this.activeBrowserId = "__qa_mcp_fixture__";
+    this.lastError = null;
+    const wc = view.webContents;
+    wc.setZoomFactor(EXECUTION_VIEWPORT.zoom);
+    this.window.contentView.addChildView(view);
+    view.setBounds(this.bounds);
+    view.setVisible(true);
+    this.visible = true;
+    await wc.loadURL(url);
+    this.currentUrl = url;
+    this.notify();
   }
 
   async open(browserId: string, initialUrl?: string, tag?: AuthTagContext | null): Promise<void> {

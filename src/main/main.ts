@@ -17,6 +17,7 @@ import {
 import { ProfileManager } from "./browser/profile-manager.js";
 import { BrowserSyncService } from "./browser/browser-sync-service.js";
 import { EmbeddedBrowser } from "./browser/embedded-browser.js";
+import { startClientEmbeddedBrowserMcp } from "./qa/embedded-browser-mcp/index.js";
 import { AuthScriptResolver } from "./auth/auth-script-resolver.js";
 import { AuthScriptLoader } from "./auth/auth-script-loader.js";
 import { AuthScriptRunner } from "./auth/auth-script-runner.js";
@@ -136,8 +137,15 @@ const keepAliveNode = new KeepAliveNodeService(userDataPath, store);
 let keepAliveSync: KeepAliveSyncService | null = null;
 let syncService: BrowserSyncService | null = null;
 let embeddedBrowser: EmbeddedBrowser | null = null;
+let qaBrowserMcpHandle: Awaited<ReturnType<typeof startClientEmbeddedBrowserMcp>> = null;
 let notificationOrchestrator: NotificationOrchestrator | null = null;
 let campaignJobWorker: CampaignJobWorker | null = null;
+
+function hashInstance(value: string) {
+  let h = 0;
+  for (let i = 0; i < value.length; i++) h = (h * 31 + value.charCodeAt(i)) | 0;
+  return h;
+}
 
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -310,6 +318,14 @@ app.on("before-quit", async (event) => {
   if (!isQuitting) {
     event.preventDefault();
     isQuitting = true;
+    if (qaBrowserMcpHandle) {
+      try {
+        await qaBrowserMcpHandle.stop();
+      } catch (e) {
+        logClientError("Error stopping QA browser MCP before quit", e);
+      }
+      qaBrowserMcpHandle = null;
+    }
     if (embeddedBrowser) {
       try {
         await embeddedBrowser.stop();
@@ -352,6 +368,43 @@ async function bootstrap() {
 
   syncService = new BrowserSyncService(connection, profileManager, broadcastBrowserState);
   embeddedBrowser = new EmbeddedBrowser(mainWindow, profileManager, syncService);
+  try {
+    const instanceId = devInstanceId || "client-default";
+    const defaultPort = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_PORT || 0);
+    const port =
+      defaultPort > 0
+        ? defaultPort
+        : 18181 + (Math.abs(hashInstance(instanceId)) % 100);
+    qaBrowserMcpHandle = await startClientEmbeddedBrowserMcp({
+      embedded: embeddedBrowser,
+      instanceId,
+      runtimeDir: path.join(userDataPath, "qa-embedded-browser-mcp"),
+      port,
+    });
+    if (qaBrowserMcpHandle) {
+      logClientEvent("QA Embedded Browser MCP listening", {
+        qaCallUrl: qaBrowserMcpHandle.listener.qaCallUrl,
+        instanceId,
+        port: qaBrowserMcpHandle.listener.port,
+      });
+      const startUrl = process.env.RPA_EMBEDDED_BROWSER_MCP_START_URL;
+      if (startUrl) {
+        try {
+          await embeddedBrowser.openQaFixtureSurface(startUrl);
+          qaBrowserMcpHandle.host.onBrowserChanged();
+          logClientEvent("QA Embedded Browser MCP fixture surface ready", {
+            url: startUrl,
+            activeBrowserId: embeddedBrowser.getActiveBrowserId(),
+          });
+        } catch (fixtureError) {
+          logClientError("QA Embedded Browser MCP fixture surface failed", fixtureError);
+        }
+      }
+    }
+  } catch (error) {
+    logClientError("QA Embedded Browser MCP failed to start", error);
+    qaBrowserMcpHandle = null;
+  }
   embeddedBrowser.setAuthContextFinder(new AuthContextFinder(connection));
   embeddedBrowser.setAuthOrchestrator(
     new BrowserOpenOrchestrator({
@@ -442,6 +495,11 @@ async function bootstrap() {
   }
 
   embeddedBrowser.onViewStateChange(() => {
+    try {
+      qaBrowserMcpHandle?.host.onBrowserChanged();
+    } catch {
+      /* ignore */
+    }
     broadcastBrowserState();
   });
 
