@@ -5,45 +5,166 @@ export type BusinessVerificationMode =
   | "status_execution"
   | "unsupported_collection";
 
+export type BusinessVerificationFailureCode =
+  | "BUSINESS_VERIFICATION_UNSUPPORTED"
+  | "BUSINESS_VERIFICATION_INVALID"
+  | "BUSINESS_VERIFICATION_CONFLICT";
+
+export type BusinessVerificationResolution =
+  | {
+      ok: true;
+      mode: BusinessVerificationMode;
+      source: "explicit" | "legacy_title" | "default_status" | "result_type_collection";
+    }
+  | {
+      ok: false;
+      code: BusinessVerificationFailureCode;
+      reason: string;
+    };
+
+const WP_ALIASES = new Set(["wordpress_draft", "wp_draft"]);
+const STATUS_ALIASES = new Set(["status_execution", "status", "none"]);
+
+type VerifierFieldRead =
+  | { kind: "absent" }
+  | { kind: "invalid_type" }
+  | { kind: "unsupported"; raw: string }
+  | { kind: "ok"; canonical: "wordpress_draft" | "status_execution" };
+
+function readVerifierField(manifest: Record<string, unknown>, key: string): VerifierFieldRead {
+  if (!Object.prototype.hasOwnProperty.call(manifest, key)) {
+    return { kind: "absent" };
+  }
+  const raw = manifest[key];
+  if (raw === null || raw === undefined || raw === "") {
+    return { kind: "absent" };
+  }
+  if (typeof raw !== "string") {
+    return { kind: "invalid_type" };
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") {
+    return { kind: "absent" };
+  }
+  if (WP_ALIASES.has(trimmed)) {
+    return { kind: "ok", canonical: "wordpress_draft" };
+  }
+  if (STATUS_ALIASES.has(trimmed)) {
+    return { kind: "ok", canonical: "status_execution" };
+  }
+  return { kind: "unsupported", raw: trimmed };
+}
+
 /**
- * Select post-execution business verification from Script manifest contract.
+ * Resolve post-execution business verification from Script manifest contract.
  *
- * - WordPress create_post style: declared `title` variable → draft DOM proof required.
- * - Generic status scripts: ORC/DOM execution success is the completion contract
- *   (result_type status / default). Does not invent draft success.
- * - collection: Campaign executor has no collector verifier → fail closed.
+ * Distinctions (fail-closed):
+ * - Verifier undeclared → legacy title heuristic or default status_execution (allowed).
+ * - Verifier declared + supported → use explicit mode (aliases normalized).
+ * - Verifier declared + unsupported / wrong type → reject (no status_execution fallback).
+ * - Conflicting business_verification vs verification_mode → reject.
+ * - Unknown result_type → reject.
+ * - result_type=collection → unsupported_collection (Campaign executor has no collector).
  */
-export function resolveBusinessVerificationMode(params: {
+export function resolveBusinessVerification(params: {
   variables: AuthScriptVariable[];
   manifest?: Record<string, unknown> | null;
-}): BusinessVerificationMode {
+}): BusinessVerificationResolution {
   const manifest = params.manifest && typeof params.manifest === "object" ? params.manifest : {};
+
+  if (Object.prototype.hasOwnProperty.call(manifest, "result_type")) {
+    const resultTypeRaw = manifest.result_type;
+    if (
+      resultTypeRaw !== null &&
+      resultTypeRaw !== undefined &&
+      typeof resultTypeRaw !== "string" &&
+      typeof resultTypeRaw !== "number"
+    ) {
+      return {
+        ok: false,
+        code: "BUSINESS_VERIFICATION_INVALID",
+        reason: "manifest.result_type must be a string (status | collection).",
+      };
+    }
+  }
+
   const resultType = String(manifest.result_type ?? "status")
     .trim()
     .toLowerCase();
 
+  if (resultType !== "" && resultType !== "status" && resultType !== "collection") {
+    return {
+      ok: false,
+      code: "BUSINESS_VERIFICATION_INVALID",
+      reason: `Unsupported result_type=${resultType}; expected status | collection.`,
+    };
+  }
+
   if (resultType === "collection") {
-    return "unsupported_collection";
+    return { ok: true, mode: "unsupported_collection", source: "result_type_collection" };
   }
 
-  const explicit = String(
-    manifest.business_verification ?? manifest.verification_mode ?? ""
-  )
-    .trim()
-    .toLowerCase();
-  if (explicit === "wordpress_draft" || explicit === "wp_draft") {
-    return "wordpress_draft";
-  }
-  if (explicit === "status" || explicit === "status_execution" || explicit === "none") {
-    return "status_execution";
+  const primary = readVerifierField(manifest, "business_verification");
+  const alias = readVerifierField(manifest, "verification_mode");
+
+  if (primary.kind === "invalid_type" || alias.kind === "invalid_type") {
+    return {
+      ok: false,
+      code: "BUSINESS_VERIFICATION_INVALID",
+      reason: "Verifier metadata must be a string (business_verification / verification_mode).",
+    };
   }
 
+  if (primary.kind === "unsupported" || alias.kind === "unsupported") {
+    const raw =
+      (primary.kind === "unsupported" ? primary.raw : null) ??
+      (alias.kind === "unsupported" ? alias.raw : "unknown");
+    return {
+      ok: false,
+      code: "BUSINESS_VERIFICATION_INVALID",
+      reason: `Unsupported verifier=${raw}; expected wordpress_draft | status_execution (aliases: wp_draft, status, none).`,
+    };
+  }
+
+  if (primary.kind === "ok" && alias.kind === "ok" && primary.canonical !== alias.canonical) {
+    return {
+      ok: false,
+      code: "BUSINESS_VERIFICATION_CONFLICT",
+      reason: `Conflicting verifier fields: business_verification=${primary.canonical} vs verification_mode=${alias.canonical}.`,
+    };
+  }
+
+  if (primary.kind === "ok") {
+    return { ok: true, mode: primary.canonical, source: "explicit" };
+  }
+  if (alias.kind === "ok") {
+    return { ok: true, mode: alias.canonical, source: "explicit" };
+  }
+
+  // Undeclared verifier — legacy fallbacks still allowed.
   const wantsTitle = params.variables.some(
     (v) => (v.key || "").trim().toLowerCase() === "title"
   );
   if (wantsTitle) {
-    return "wordpress_draft";
+    return { ok: true, mode: "wordpress_draft", source: "legacy_title" };
   }
 
-  return "status_execution";
+  return { ok: true, mode: "status_execution", source: "default_status" };
+}
+
+/**
+ * Back-compat mode selector. Invalid/conflicting metadata returns a sentinel mode string
+ * so callers that only inspect the mode can still detect fail-closed outcomes.
+ */
+export function resolveBusinessVerificationMode(params: {
+  variables: AuthScriptVariable[];
+  manifest?: Record<string, unknown> | null;
+}): BusinessVerificationMode | "invalid_verifier_metadata" | "conflicting_verifier" {
+  const resolved = resolveBusinessVerification(params);
+  if (!resolved.ok) {
+    return resolved.code === "BUSINESS_VERIFICATION_CONFLICT"
+      ? "conflicting_verifier"
+      : "invalid_verifier_metadata";
+  }
+  return resolved.mode;
 }

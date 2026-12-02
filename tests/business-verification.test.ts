@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveBusinessVerificationMode } from "../src/main/jobs/business-verification.js";
+import {
+  resolveBusinessVerification,
+  resolveBusinessVerificationMode,
+} from "../src/main/jobs/business-verification.js";
 
 test("title variable selects wordpress_draft verification", () => {
   assert.equal(
@@ -47,4 +50,98 @@ test("explicit business_verification overrides variable heuristic", () => {
     }),
     "wordpress_draft"
   );
+});
+
+test("legacy aliases normalize to canonical modes", () => {
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [],
+      manifest: { verification_mode: "wp_draft" },
+    }),
+    "wordpress_draft"
+  );
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [{ id: "1", key: "title", type: "text" }],
+      manifest: { business_verification: "none" },
+    }),
+    "status_execution"
+  );
+});
+
+test("undeclared optional metadata keeps default status fallback", () => {
+  const resolved = resolveBusinessVerification({ variables: [], manifest: {} });
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) {
+    assert.equal(resolved.mode, "status_execution");
+    assert.equal(resolved.source, "default_status");
+  }
+});
+
+test("unknown explicit verifier fails closed (no status fallback)", () => {
+  const resolved = resolveBusinessVerification({
+    variables: [],
+    manifest: { result_type: "status", business_verification: "unrecognized_verifier" },
+  });
+  assert.equal(resolved.ok, false);
+  if (!resolved.ok) {
+    assert.equal(resolved.code, "BUSINESS_VERIFICATION_INVALID");
+  }
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [],
+      manifest: { business_verification: "unrecognized_verifier" },
+    }),
+    "invalid_verifier_metadata"
+  );
+});
+
+test("conflicting verifier aliases fail closed", () => {
+  const resolved = resolveBusinessVerification({
+    variables: [{ id: "1", key: "title", type: "text" }],
+    manifest: {
+      result_type: "status",
+      business_verification: "status_execution",
+      verification_mode: "wordpress_draft",
+    },
+  });
+  assert.equal(resolved.ok, false);
+  if (!resolved.ok) {
+    assert.equal(resolved.code, "BUSINESS_VERIFICATION_CONFLICT");
+  }
+});
+
+test("agreeing aliases are accepted", () => {
+  assert.equal(
+    resolveBusinessVerificationMode({
+      variables: [],
+      manifest: {
+        business_verification: "status",
+        verification_mode: "status_execution",
+      },
+    }),
+    "status_execution"
+  );
+});
+
+test("invalid verifier type fails closed", () => {
+  const resolved = resolveBusinessVerification({
+    variables: [],
+    manifest: { business_verification: { mode: "status_execution" } },
+  });
+  assert.equal(resolved.ok, false);
+  if (!resolved.ok) {
+    assert.equal(resolved.code, "BUSINESS_VERIFICATION_INVALID");
+  }
+});
+
+test("unknown result_type fails closed", () => {
+  const resolved = resolveBusinessVerification({
+    variables: [],
+    manifest: { result_type: "unrecognized_kind" },
+  });
+  assert.equal(resolved.ok, false);
+  if (!resolved.ok) {
+    assert.equal(resolved.code, "BUSINESS_VERIFICATION_INVALID");
+  }
 });

@@ -511,6 +511,84 @@ test("status script without title variable succeeds without WordPress draft veri
   assert.ok(progressCalls.length >= 1, "short jobs must send at least one progress heartbeat");
 });
 
+test("invalid explicit verifier fails before runner side effects", async () => {
+  let runs = 0;
+  let locks = 0;
+  const replies: Array<{ status: string; code: string | undefined }> = [];
+  const api = {
+    ack: async () => ({ ok: true, data: null }),
+    progress: async () => ({ ok: true, data: null }),
+    result: async (
+      _id: string,
+      body: { status: string; error?: { code?: string } | null; output?: { code?: string } }
+    ) => {
+      replies.push({
+        status: body.status,
+        code: body.error?.code ?? body.output?.code,
+      });
+      return { ok: true, data: null, idempotent: false };
+    },
+    claim: async () => ({ ok: true, data: null }),
+  };
+  const host = {
+    open: async () => undefined,
+    getWebContents: () => ({ isDestroyed: () => false, getURL: () => "https://example.test" }),
+    getBounds: () => ({ x: 0, y: 0, width: 1024, height: 560 }),
+    applyViewport: () => undefined,
+    restoreViewport: () => undefined,
+    lock: async () => {
+      locks += 1;
+    },
+    release: async () => undefined,
+    findProfileForJob: () => ({
+      ok: true as const,
+      browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      partition: "persist:rpa-client-bbbb",
+    }),
+    loadAccount: async () => ({
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      username: "qa",
+      email: null,
+      siteUrl: "https://example.test",
+      getPassword: async () => "x",
+    }),
+  };
+  const runner = {
+    run: async () => {
+      runs += 1;
+      return { kind: "ok" as const, stepsExecuted: 1 };
+    },
+  };
+  const loader = new CampaignScriptLoader(undefined, async (claim) => ({
+    kind: "ok",
+    release: parseCampaignActionRelease(
+      sampleRelease({
+        package_key: claim.script_id,
+        manifest: {
+          result_type: "status",
+          business_verification: "unrecognized_verifier",
+          variables: [],
+          assets: [],
+          steps: [{ action: "WAIT", ms: 1 }],
+        },
+      })
+    )!,
+    pinned: resolveClaimScriptPin(claim)!,
+  }));
+  const out = await new CampaignJobExecutor(
+    api as never,
+    loader,
+    host as never,
+    runner as never
+  ).execute(sampleClaim({ input: {} }));
+  assert.equal(out.status, "failed");
+  assert.equal(out.code, "BUSINESS_VERIFICATION_INVALID");
+  assert.equal(runs, 0);
+  assert.equal(locks, 0);
+  assert.equal(replies[0]?.code, "BUSINESS_VERIFICATION_INVALID");
+});
+
 test("collection result_type fails closed without inventing success", async () => {
   const api = {
     ack: async () => ({ ok: true, data: null }),

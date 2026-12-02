@@ -31,7 +31,10 @@ import {
 } from "./contracts.js";
 import type { FailureScreenshotArtifact } from "./failure-screenshot.js";
 import { JobAttemptIdempotencyStore, type PendingArtifactUpload } from "./idempotency.js";
-import { resolveBusinessVerificationMode } from "./business-verification.js";
+import {
+  resolveBusinessVerification,
+  type BusinessVerificationMode,
+} from "./business-verification.js";
 import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bindings.js";
 import { waitForBoundedUiSettle } from "./ui-settle.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
@@ -457,6 +460,68 @@ export class CampaignJobExecutor {
           });
         }
 
+        // Fail-closed verifier contract BEFORE navigate / lock / runner side effects.
+        const verification = resolveBusinessVerification({
+          variables,
+          manifest: pull.release.manifest as Record<string, unknown>,
+        });
+        logClientEvent("CAMPAIGN_JOB_BUSINESS_VERIFICATION", {
+          jobId: claim.job_id,
+          attemptId: claim.attempt_id,
+          ok: verification.ok,
+          mode: verification.ok ? verification.mode : null,
+          source: verification.ok ? verification.source : null,
+          code: verification.ok ? null : verification.code,
+          resultType: (pull.release.manifest as { result_type?: unknown }).result_type ?? "status",
+        });
+        if (!verification.ok) {
+          if (variant) {
+            attemptedVariants.push({
+              variant_id: variant.variant_id,
+              language_label: variant.language_label,
+              package_key: variant.package_key,
+              release_id: variant.release_id,
+              priority: variant.priority,
+              outcome: "failed",
+              code: verification.code,
+              steps_executed: 0,
+            });
+          }
+          return await this.reportTerminal(claim, "failed", verification.code, verification.reason, {
+            stepsExecuted: 0,
+            preCapturedScreenshots: failureScreenshots,
+            attemptedVariants,
+            variantMeta: variant ?? undefined,
+          });
+        }
+        if (verification.mode === "unsupported_collection") {
+          if (variant) {
+            attemptedVariants.push({
+              variant_id: variant.variant_id,
+              language_label: variant.language_label,
+              package_key: variant.package_key,
+              release_id: variant.release_id,
+              priority: variant.priority,
+              outcome: "failed",
+              code: "BUSINESS_VERIFICATION_UNSUPPORTED",
+              steps_executed: 0,
+            });
+          }
+          return await this.reportTerminal(
+            claim,
+            "failed",
+            "BUSINESS_VERIFICATION_UNSUPPORTED",
+            "Script result_type=collection requires collector verification — Campaign executor không có verifier này.",
+            {
+              stepsExecuted: 0,
+              preCapturedScreenshots: failureScreenshots,
+              attemptedVariants,
+              variantMeta: variant ?? undefined,
+            }
+          );
+        }
+        const verificationMode: BusinessVerificationMode = verification.mode;
+
         const entryContext = pull.executionContext ?? claim.execution_context;
         const resolvedEntryUrl = entryContext?.resolvedUrl?.trim() || "";
         const hasNavigateStep =
@@ -766,32 +831,6 @@ export class CampaignJobExecutor {
             attemptedVariants,
             variantMeta: variant ?? undefined,
           });
-        }
-
-        const verificationMode = resolveBusinessVerificationMode({
-          variables,
-          manifest: pull.release.manifest as Record<string, unknown>,
-        });
-        logClientEvent("CAMPAIGN_JOB_BUSINESS_VERIFICATION", {
-          jobId: claim.job_id,
-          attemptId: claim.attempt_id,
-          mode: verificationMode,
-          resultType: (pull.release.manifest as { result_type?: unknown }).result_type ?? "status",
-        });
-
-        if (verificationMode === "unsupported_collection") {
-          return await this.reportTerminal(
-            claim,
-            "failed",
-            "BUSINESS_VERIFICATION_UNSUPPORTED",
-            "Script result_type=collection requires collector verification — Campaign executor không có verifier này.",
-            {
-              stepsExecuted,
-              preCapturedScreenshots: failureScreenshots,
-              attemptedVariants,
-              variantMeta: variant ?? undefined,
-            }
-          );
         }
 
         let draft: Awaited<ReturnType<typeof verifyWordPressDraft>> | null = null;
