@@ -511,27 +511,39 @@ test("status script without title variable succeeds without WordPress draft veri
   assert.ok(progressCalls.length >= 1, "short jobs must send at least one progress heartbeat");
 });
 
-test("invalid explicit verifier fails before runner side effects", async () => {
+test("invalid explicit verifier fails before browser open and runner", async () => {
   let runs = 0;
   let locks = 0;
-  const replies: Array<{ status: string; code: string | undefined }> = [];
+  let opens = 0;
+  let prepares = 0;
+  const replies: Array<{ status: string; code: string | undefined; steps?: number }> = [];
   const api = {
     ack: async () => ({ ok: true, data: null }),
     progress: async () => ({ ok: true, data: null }),
     result: async (
       _id: string,
-      body: { status: string; error?: { code?: string } | null; output?: { code?: string } }
+      body: {
+        status: string;
+        error?: { code?: string } | null;
+        output?: { code?: string; steps_executed?: number };
+      }
     ) => {
       replies.push({
         status: body.status,
         code: body.error?.code ?? body.output?.code,
+        steps: body.output?.steps_executed,
       });
       return { ok: true, data: null, idempotent: false };
     },
     claim: async () => ({ ok: true, data: null }),
   };
   const host = {
-    open: async () => undefined,
+    prepareForExecution: async () => {
+      prepares += 1;
+    },
+    open: async () => {
+      opens += 1;
+    },
     getWebContents: () => ({ isDestroyed: () => false, getURL: () => "https://example.test" }),
     getBounds: () => ({ x: 0, y: 0, width: 1024, height: 560 }),
     applyViewport: () => undefined,
@@ -584,9 +596,81 @@ test("invalid explicit verifier fails before runner side effects", async () => {
   ).execute(sampleClaim({ input: {} }));
   assert.equal(out.status, "failed");
   assert.equal(out.code, "BUSINESS_VERIFICATION_INVALID");
+  assert.equal(opens, 0);
+  assert.equal(prepares, 0);
   assert.equal(runs, 0);
   assert.equal(locks, 0);
+  assert.equal(out.stepsExecuted, 0);
   assert.equal(replies[0]?.code, "BUSINESS_VERIFICATION_INVALID");
+  assert.equal(replies[0]?.steps, 0);
+});
+
+test("explicit null verifier fails before browser open", async () => {
+  let opens = 0;
+  let runs = 0;
+  const host = {
+    open: async () => {
+      opens += 1;
+    },
+    getWebContents: () => ({ isDestroyed: () => false, getURL: () => "https://example.test" }),
+    getBounds: () => ({ x: 0, y: 0, width: 1024, height: 560 }),
+    applyViewport: () => undefined,
+    restoreViewport: () => undefined,
+    lock: async () => undefined,
+    release: async () => undefined,
+    findProfileForJob: () => ({
+      ok: true as const,
+      browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      partition: "persist:rpa-client-bbbb",
+    }),
+    loadAccount: async () => ({
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      username: "qa",
+      email: null,
+      siteUrl: "https://example.test",
+      getPassword: async () => "x",
+    }),
+  };
+  const runner = {
+    run: async () => {
+      runs += 1;
+      return { kind: "ok" as const, stepsExecuted: 1 };
+    },
+  };
+  const loader = new CampaignScriptLoader(undefined, async (claim) => ({
+    kind: "ok",
+    release: parseCampaignActionRelease(
+      sampleRelease({
+        package_key: claim.script_id,
+        manifest: {
+          result_type: "status",
+          business_verification: null,
+          variables: [],
+          assets: [],
+          steps: [{ action: "WAIT", ms: 1 }],
+        },
+      })
+    )!,
+    pinned: resolveClaimScriptPin(claim)!,
+  }));
+  const api = {
+    ack: async () => ({ ok: true, data: null }),
+    progress: async () => ({ ok: true, data: null }),
+    result: async () => ({ ok: true, data: null, idempotent: false }),
+    claim: async () => ({ ok: true, data: null }),
+  };
+  const out = await new CampaignJobExecutor(
+    api as never,
+    loader,
+    host as never,
+    runner as never
+  ).execute(sampleClaim({ input: {} }));
+  assert.equal(out.status, "failed");
+  assert.equal(out.code, "BUSINESS_VERIFICATION_INVALID");
+  assert.equal(opens, 0);
+  assert.equal(runs, 0);
+  assert.equal(out.stepsExecuted, 0);
 });
 
 test("collection result_type fails closed without inventing success", async () => {

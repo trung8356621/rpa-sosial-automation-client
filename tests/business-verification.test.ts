@@ -78,6 +78,42 @@ test("undeclared optional metadata keeps default status fallback", () => {
   }
 });
 
+test("explicit null verifier is invalid (not undeclared)", () => {
+  const primary = resolveBusinessVerification({
+    variables: [],
+    manifest: { business_verification: null },
+  });
+  assert.equal(primary.ok, false);
+  if (!primary.ok) assert.equal(primary.code, "BUSINESS_VERIFICATION_INVALID");
+
+  const alias = resolveBusinessVerification({
+    variables: [],
+    manifest: { verification_mode: null },
+  });
+  assert.equal(alias.ok, false);
+  if (!alias.ok) assert.equal(alias.code, "BUSINESS_VERIFICATION_INVALID");
+});
+
+test("empty string verifier is invalid (key present)", () => {
+  const resolved = resolveBusinessVerification({
+    variables: [],
+    manifest: { business_verification: "" },
+  });
+  assert.equal(resolved.ok, false);
+  if (!resolved.ok) assert.equal(resolved.code, "BUSINESS_VERIFICATION_INVALID");
+});
+
+test("number boolean array object verifiers are invalid types", () => {
+  for (const value of [1, true, false, ["status_execution"], { mode: "status_execution" }]) {
+    const resolved = resolveBusinessVerification({
+      variables: [],
+      manifest: { business_verification: value },
+    });
+    assert.equal(resolved.ok, false, String(value));
+    if (!resolved.ok) assert.equal(resolved.code, "BUSINESS_VERIFICATION_INVALID");
+  }
+});
+
 test("unknown explicit verifier fails closed (no status fallback)", () => {
   const resolved = resolveBusinessVerification({
     variables: [],

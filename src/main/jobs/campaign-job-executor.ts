@@ -310,6 +310,44 @@ export class CampaignJobExecutor {
       this.downloadAsset ?? this.scriptLoader.createAssetDownloader(claim);
 
     try {
+      // Fail-closed verifier gate BEFORE prepare/open/auth/navigation/lock/runner.
+      const firstManifest = firstPull.release.manifest as Record<string, unknown>;
+      const firstVariables = Array.isArray(firstManifest.variables)
+        ? (firstManifest.variables as AuthScriptVariable[])
+        : [];
+      const preflightVerification = resolveBusinessVerification({
+        variables: firstVariables,
+        manifest: firstManifest,
+      });
+      logClientEvent("CAMPAIGN_JOB_BUSINESS_VERIFICATION", {
+        jobId: claim.job_id,
+        attemptId: claim.attempt_id,
+        phase: "pre_browser_open",
+        ok: preflightVerification.ok,
+        mode: preflightVerification.ok ? preflightVerification.mode : null,
+        source: preflightVerification.ok ? preflightVerification.source : null,
+        code: preflightVerification.ok ? null : preflightVerification.code,
+        resultType: firstManifest.result_type ?? "status",
+      });
+      if (!preflightVerification.ok) {
+        return await this.reportTerminal(
+          claim,
+          "failed",
+          preflightVerification.code,
+          preflightVerification.reason,
+          { stepsExecuted: 0, variantMeta: firstVariant ?? undefined }
+        );
+      }
+      if (preflightVerification.mode === "unsupported_collection") {
+        return await this.reportTerminal(
+          claim,
+          "failed",
+          "BUSINESS_VERIFICATION_UNSUPPORTED",
+          "Script result_type=collection requires collector verification — Campaign executor không có verifier này.",
+          { stepsExecuted: 0, variantMeta: firstVariant ?? undefined }
+        );
+      }
+
       await this.host.prepareForExecution?.(profile.browserId);
       await this.host.open(profile.browserId);
       const webContents = this.host.getWebContents();

@@ -32,19 +32,21 @@ type VerifierFieldRead =
   | { kind: "ok"; canonical: "wordpress_draft" | "status_execution" };
 
 function readVerifierField(manifest: Record<string, unknown>, key: string): VerifierFieldRead {
+  // Presence-based: omitted key ≠ explicit null / empty.
   if (!Object.prototype.hasOwnProperty.call(manifest, key)) {
     return { kind: "absent" };
   }
   const raw = manifest[key];
-  if (raw === null || raw === undefined || raw === "") {
-    return { kind: "absent" };
+  if (raw === null || raw === undefined) {
+    return { kind: "invalid_type" };
   }
   if (typeof raw !== "string") {
     return { kind: "invalid_type" };
   }
   const trimmed = raw.trim().toLowerCase();
   if (trimmed === "") {
-    return { kind: "absent" };
+    // Key present with empty/whitespace string — not undeclared, not a supported verifier.
+    return { kind: "unsupported", raw: "" };
   }
   if (WP_ALIASES.has(trimmed)) {
     return { kind: "ok", canonical: "wordpress_draft" };
