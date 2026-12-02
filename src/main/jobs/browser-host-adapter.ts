@@ -121,7 +121,9 @@ export function createCampaignJobBrowserHost(params: {
         if (
           claim.site_key &&
           byBrowser.accountBinding?.siteUrl &&
-          !doesSiteKeyMatchSiteUrl(claim.site_key, byBrowser.accountBinding.siteUrl)
+          !doesSiteKeyMatchSiteUrl(claim.site_key, byBrowser.accountBinding.siteUrl, {
+            platform: byBrowser.platform,
+          })
         ) {
           return {
             ok: false as const,
@@ -153,7 +155,9 @@ export function createCampaignJobBrowserHost(params: {
       if (
         claim.site_key &&
         byAccount.accountBinding?.siteUrl &&
-        !doesSiteKeyMatchSiteUrl(claim.site_key, byAccount.accountBinding.siteUrl)
+        !doesSiteKeyMatchSiteUrl(claim.site_key, byAccount.accountBinding.siteUrl, {
+          platform: byAccount.platform,
+        })
       ) {
         return {
           ok: false as const,
@@ -173,6 +177,7 @@ export function createCampaignJobBrowserHost(params: {
       const browserId = profile?.browserId || "";
       return {
         accountId,
+        platform: detail.platform ?? profile?.platform ?? null,
         username: detail.username,
         email: detail.email,
         siteUrl: detail.siteUrl ?? profile?.accountBinding?.siteUrl ?? null,

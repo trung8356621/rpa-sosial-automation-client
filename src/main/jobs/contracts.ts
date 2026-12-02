@@ -538,11 +538,25 @@ function posInt(v: unknown): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
+export type SiteKeyMatchOptions = {
+  /** Account/profile platform — server eligibility already binds platform ↔ site_key. */
+  platform?: string | null;
+};
+
 /**
  * Verify claim.site_key against an Account/Profile siteUrl without weakening domain checks.
  * Accepts domain keys (e.g. "maytuicanvas.com") or URL keys ("https://maytuicanvas.com/").
+ *
+ * Undotted logical keys (e.g. "facebook", "e20qa") match hostname / hostname-prefix first.
+ * For fixed-URL sites whose navigation host is IP/localhost (not DNS-encoded site_key),
+ * also accept when account platform equals site_key — same rule CampaignOrchestrator uses
+ * for reserve eligibility. Public DNS hosts still require hostname alignment.
  */
-export function doesSiteKeyMatchSiteUrl(siteKey: string, siteUrl?: string | null): boolean {
+export function doesSiteKeyMatchSiteUrl(
+  siteKey: string,
+  siteUrl?: string | null,
+  opts?: SiteKeyMatchOptions
+): boolean {
   const rawKey = siteKey.trim().toLowerCase();
   const rawUrl = (siteUrl ?? "").trim().toLowerCase();
   if (!rawKey || !rawUrl) return true;
@@ -564,10 +578,26 @@ export function doesSiteKeyMatchSiteUrl(siteKey: string, siteUrl?: string | null
     return urlHost === "rpa-web-test.pages.dev" || urlHost.endsWith(".rpa-web-test.pages.dev");
   }
 
-  if (keyHost.includes(".")) {
-    return keyHost === urlHost;
+  const hostnameAligned = keyHost.includes(".")
+    ? keyHost === urlHost
+    : urlHost === keyHost || urlHost.startsWith(`${keyHost}.`);
+  if (hostnameAligned) return true;
+
+  const platform = (opts?.platform ?? "").trim().toLowerCase();
+  if (platform && platform === rawKey && isNonDnsNavigationHost(urlHost)) {
+    return true;
   }
-  return urlHost === keyHost || urlHost.startsWith(`${keyHost}.`);
+  return false;
+}
+
+/** Loopback / literal IP hosts cannot encode a logical Registry site_key as DNS. */
+export function isNonDnsNavigationHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return true;
+  if (h.includes(":")) return true; // IPv6 literal
+  return false;
 }
 
 function str(v: unknown): string {

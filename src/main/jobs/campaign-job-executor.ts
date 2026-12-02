@@ -342,7 +342,11 @@ export class CampaignJobExecutor {
       }
 
       const account = await this.host.loadAccount(profile.accountId);
-      if (claim.site_key && account.siteUrl && !doesSiteKeyMatchSiteUrl(claim.site_key, account.siteUrl)) {
+      if (
+        claim.site_key &&
+        account.siteUrl &&
+        !doesSiteKeyMatchSiteUrl(claim.site_key, account.siteUrl, { platform: account.platform })
+      ) {
         return await this.reportTerminal(
           claim,
           "failed",

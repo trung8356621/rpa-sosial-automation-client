@@ -2,6 +2,7 @@ import type { AuthScriptVariable } from "./auth-script-types.js";
 
 export type AccountCredentialSource = {
   accountId: string;
+  platform?: string | null;
   username?: string | null;
   email?: string | null;
   siteUrl?: string | null;

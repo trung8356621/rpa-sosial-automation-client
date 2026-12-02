@@ -127,6 +127,28 @@ test("2. Wrong Site / Account / Browser / Package identity is rejected fail-clos
   assert.equal(doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "https://rpa-web-test.pages.dev/"), true);
   assert.equal(doesSiteKeyMatchSiteUrl("qa_sandbox_facebook", "https://facebook.com/"), false);
 
+  // Logical site_key + fixed loopback URL: require platform === site_key (server eligibility).
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("e20qa", "http://127.0.0.1:4173/e20-position-qa.html", { platform: "e20qa" }),
+    true
+  );
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("e20qa", "http://127.0.0.1:4173/", { platform: "other" }),
+    false
+  );
+  // Public DNS hosts still need hostname alignment even when platform matches.
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("e20qa", "https://evil.example/", { platform: "e20qa" }),
+    false
+  );
+  assert.equal(
+    doesSiteKeyMatchSiteUrl("maytuicanvas", "https://evil.example/", { platform: "maytuicanvas" }),
+    false
+  );
+  // Hostname-prefix path remains valid without relying on platform.
+  assert.equal(doesSiteKeyMatchSiteUrl("e20qa", "http://e20qa.localhost:4173/"), true);
+  assert.equal(doesSiteKeyMatchSiteUrl("facebook", "https://www.facebook.com/"), true);
+
   // Conflicting script_id vs package_key rejected at parse
   assert.equal(
     parseCampaignJobClaim(makeV2RawClaim({ script_id: "pkg-a", package_key: "pkg-b" })),
