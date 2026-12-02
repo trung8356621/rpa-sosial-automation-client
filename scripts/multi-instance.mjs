@@ -13,6 +13,11 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_READY_TIMEOUT_MS,
+  waitForRendererReady,
+  sleep,
+} from "./lib/renderer-ready.mjs";
 
 const DEFAULT_INSTANCES = ["client-A", "client-B", "client-C"];
 const INSTANCE_PATTERN = /^client-[A-Za-z0-9_-]{1,32}$/;
@@ -209,6 +214,29 @@ function cmdCreate(id, args) {
   );
 }
 
+function parseElectronArgs(args, config) {
+  const fromFlags = [];
+  for (const a of args) {
+    if (a.startsWith("--electron-arg=")) {
+      const v = a.slice("--electron-arg=".length).trim();
+      if (v) fromFlags.push(v);
+    }
+  }
+  if (fromFlags.length > 0) return fromFlags;
+  const persisted = config?.electronArgs;
+  if (Array.isArray(persisted)) {
+    return persisted.map((x) => String(x).trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function parseReadyTimeoutMs(args) {
+  const raw = parseFlag(args, "--ready-timeout-ms=");
+  if (raw == null) return DEFAULT_READY_TIMEOUT_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1000 ? n : DEFAULT_READY_TIMEOUT_MS;
+}
+
 async function cmdStart(id, args) {
   assertValidInstance(id);
   const state = getInstanceState(id);
@@ -222,13 +250,23 @@ async function cmdStart(id, args) {
   const { config } = ensureInstanceManifest(id, socketOverride, claimOverride);
   const socketEnabled = Boolean(config.socketEnabled);
   const claimEnabled = Boolean(config.claimEnabled);
+  const electronArgs = parseElectronArgs(args, config);
+  const readyTimeoutMs = parseReadyTimeoutMs(args);
 
   const dir = instanceDir(id);
+  mkdirSync(path.join(dir, "logs"), { recursive: true });
   const consoleLog = path.join(dir, "logs", "console.log");
+  const clientLog = path.join(dir, "logs", "client.log");
+  // Truncate prior readiness markers so waitForRendererReady observes this launch only.
+  if (existsSync(clientLog)) {
+    writeFileSync(clientLog, "", "utf8");
+  }
   const outFd = openSync(consoleLog, "a");
 
   const exe = resolveElectronExe();
-  const child = spawn(exe, [".", `--instance=${id}`], {
+  // Chromium switches must precede the app path for reliable pickup.
+  const spawnArgs = [...electronArgs, ".", `--instance=${id}`];
+  const child = spawn(exe, spawnArgs, {
     cwd: projectRoot,
     detached: true,
     stdio: ["ignore", outFd, outFd],
@@ -250,6 +288,7 @@ async function cmdStart(id, args) {
         pid: child.pid,
         socketEnabled,
         claimEnabled,
+        electronArgs,
         startedAt: new Date().toISOString(),
       },
       null,
@@ -258,13 +297,30 @@ async function cmdStart(id, args) {
     "utf8"
   );
 
-  await new Promise((r) => setTimeout(r, 800));
+  // Brief settle so process can crash immediately if spawn failed.
+  await sleep(400);
   if (!isPidAlive(child.pid)) {
-    console.error(`Failed to start ${id}. Check ${consoleLog}`);
+    console.error(`Failed to start ${id}: process exited early. Check ${consoleLog}`);
     process.exit(1);
   }
+
+  const ready = await waitForRendererReady({
+    id,
+    pid: child.pid,
+    clientLogPath: clientLog,
+    timeoutMs: readyTimeoutMs,
+    isPidAlive,
+  });
+  if (!ready.ok) {
+    console.error(`Started process but UI not ready: ${ready.message}`);
+    console.error(`code=${ready.code} pid=${child.pid} userData=${dir}`);
+    process.exit(1);
+  }
+
   console.log(
-    `Started ${id} (PID ${child.pid}) | userData=${dir} | socket=${socketEnabled ? "1" : "0"} | claim=${claimEnabled ? "ON" : "OFF"}`
+    `Ready ${id} (PID ${child.pid}) | userData=${dir} | socket=${socketEnabled ? "1" : "0"} | claim=${claimEnabled ? "ON" : "OFF"}` +
+      `${electronArgs.length ? ` | electronArgs=${electronArgs.join(" ")}` : ""}` +
+      ` | rendererMs=${ready.elapsedMs}`
   );
 }
 
@@ -360,13 +416,18 @@ function printHelp() {
   console.log(`Usage: node scripts/multi-instance.mjs <command> [instance] [options]
 Commands:
   create <client-X> [--socket=0|1] [--claim=0|1] [--shortcut]
-  start <client-X> [--socket=0|1] [--claim=0|1]
+  start <client-X> [--socket=0|1] [--claim=0|1] [--electron-arg=FLAG ...] [--ready-timeout-ms=30000]
   stop <client-X|all>
   offline <client-X>
-  restart <client-X> [--socket=0|1] [--claim=0|1]
+  restart <client-X> [--socket=0|1] [--claim=0|1] [--electron-arg=FLAG ...] [--ready-timeout-ms=30000]
   logs <client-X> [--lines=50]
   delete <client-X> --confirm
-  list`);
+  list
+
+Readiness:
+  start waits for RENDERER_DID_FINISH_LOAD in instance logs (not PID-only).
+  Optional QA Chromium flags via --electron-arg= (repeatable) or instance.json electronArgs.
+  Do NOT set --disable-gpu as a permanent default; use only when triage proves GPU/env need.`);
 }
 
 const [, , cmd, target, ...rest] = process.argv;

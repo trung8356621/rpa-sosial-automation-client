@@ -258,6 +258,29 @@ function createWindow(): BrowserWindow {
     if (!win.isDestroyed()) {
       win.setTitle(windowTitle);
     }
+    // Stable marker for multi-instance helper readiness (not the same as "painted UI").
+    logClientEvent("RENDERER_DID_FINISH_LOAD", {
+      instanceId: devInstanceId,
+      url: win.isDestroyed() ? null : win.webContents.getURL(),
+    });
+  });
+  win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
+    logClientError("RENDERER_DID_FAIL_LOAD", {
+      instanceId: devInstanceId,
+      errorCode,
+      errorDescription,
+      validatedURL,
+    });
+  });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    logClientError("RENDERER_PROCESS_GONE", {
+      instanceId: devInstanceId,
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+  });
+  win.on("unresponsive", () => {
+    logClientError("RENDERER_WINDOW_UNRESPONSIVE", { instanceId: devInstanceId });
   });
 
   Menu.setApplicationMenu(null);
