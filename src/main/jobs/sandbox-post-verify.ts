@@ -15,20 +15,79 @@ export type SandboxPostEvidence = {
   evidence: string;
 };
 
-/** Snapshot post IDs currently on the Sandbox feed (pre-submit baseline). */
-export async function snapshotSandboxPostIds(webContents: WebContents): Promise<string[]> {
+export type SandboxBaselineSnapshot =
+  | { ok: true; ids: string[] }
+  | {
+      ok: false;
+      code: "BASELINE_READ_FAILED" | "BASELINE_INVALID" | "BASELINE_TIMEOUT";
+      message: string;
+    };
+
+const BASELINE_PROBE = `(() => Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'))
+  .map((el) => (el.getAttribute('data-post-id') || '').trim())
+  .filter(Boolean))()`;
+
+/**
+ * Pre-submit Sandbox feed baseline. Distinguishes:
+ * - ok + ids=[] → valid empty feed
+ * - ok + ids=[...] → valid populated feed
+ * - !ok → read failed / invalid / timeout (never represented as [])
+ */
+export async function snapshotSandboxBaseline(
+  webContents: Pick<WebContents, "executeJavaScript">,
+  opts?: { timeoutMs?: number }
+): Promise<SandboxBaselineSnapshot> {
+  const timeoutMs = Math.max(100, opts?.timeoutMs ?? 5_000);
   try {
-    const ids = (await webContents.executeJavaScript(
-      `(() => Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'))
-        .map((el) => (el.getAttribute('data-post-id') || '').trim())
-        .filter(Boolean))()`,
-      true
-    )) as unknown;
-    if (!Array.isArray(ids)) return [];
-    return ids.map((x) => String(x).trim()).filter(Boolean);
-  } catch {
-    return [];
+    const raw = (await Promise.race([
+      webContents.executeJavaScript(BASELINE_PROBE, true),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(Object.assign(new Error("baseline_timeout"), { code: "BASELINE_TIMEOUT" })), timeoutMs);
+      }),
+    ])) as unknown;
+    if (!Array.isArray(raw)) {
+      return {
+        ok: false,
+        code: "BASELINE_INVALID",
+        message: `Baseline probe returned non-array (${typeof raw})`,
+      };
+    }
+    const ids = raw.map((x) => String(x).trim()).filter(Boolean);
+    // Reject sparse garbage: every element must be a non-empty string id.
+    if (ids.length !== raw.length) {
+      return {
+        ok: false,
+        code: "BASELINE_INVALID",
+        message: "Baseline probe returned blank or non-string post ids",
+      };
+    }
+    return { ok: true, ids };
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && (err as { code?: string }).code === "BASELINE_TIMEOUT"
+        ? ("BASELINE_TIMEOUT" as const)
+        : ("BASELINE_READ_FAILED" as const);
+    return {
+      ok: false,
+      code,
+      message: err instanceof Error ? err.message : String(err),
+    };
   }
+}
+
+/**
+ * @deprecated Prefer snapshotSandboxBaseline. Throws on read failure so callers
+ * cannot confuse an error with a valid empty feed.
+ */
+export async function snapshotSandboxPostIds(
+  webContents: Pick<WebContents, "executeJavaScript">,
+  opts?: { timeoutMs?: number }
+): Promise<string[]> {
+  const snap = await snapshotSandboxBaseline(webContents, opts);
+  if (!snap.ok) {
+    throw new Error(`sandbox_baseline_${snap.code}:${snap.message}`);
+  }
+  return snap.ids;
 }
 
 /**
@@ -44,6 +103,12 @@ export async function verifySandboxGroupPost(params: {
   attachmentNames?: string[];
   /** Post IDs observed before Submit — required for new-post proof when provided. */
   baselinePostIds?: string[] | null;
+  /**
+   * When true, baseline was required but unavailable/invalid.
+   * Fail closed — never treat as empty baseline that would accept old posts.
+   */
+  baselineUnavailable?: boolean;
+  baselineUnavailableReason?: string | null;
   /** When true (default for Campaign), missing expectedAuthor fails closed. */
   requireAuthor?: boolean;
 }): Promise<SandboxPostEvidence> {
@@ -53,7 +118,7 @@ export async function verifySandboxGroupPost(params: {
   const requireAuthor = params.requireAuthor !== false;
   const attachments = (params.attachmentNames || []).map((n) => n.trim()).filter(Boolean);
   const baseline = new Set((params.baselinePostIds || []).map((x) => String(x).trim()).filter(Boolean));
-  const useBaseline = params.baselinePostIds != null;
+  const useBaseline = params.baselinePostIds != null && params.baselineUnavailable !== true;
 
   let pageUrl = "";
   try {
@@ -84,6 +149,11 @@ export async function verifySandboxGroupPost(params: {
   if (!expected) return empty("missing_expected_post_text");
   if (!groupHint) return empty("missing_expected_group");
   if (requireAuthor && !expectedAuthor) return empty("missing_expected_author");
+  if (params.baselineUnavailable) {
+    return empty(
+      `baseline_unavailable:${(params.baselineUnavailableReason || "read_failed").slice(0, 160)}`,
+    );
+  }
 
   type Probe = {
     matchCount: number;

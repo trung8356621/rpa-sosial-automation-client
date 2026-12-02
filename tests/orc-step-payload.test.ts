@@ -88,6 +88,21 @@ test("Creator SCROLL maps deltaY without inventing a visual asset", () => {
   assert.equal(p!.target, undefined);
 });
 
+test("Creator SLEEP maps sleepMs without inventing a visual asset", () => {
+  const p = authStepToVisualPayload({
+    id: "settle-media",
+    name: "Settle media previews",
+    action: "SLEEP",
+    sleepMs: 2500,
+    version: 1,
+    timeoutMs: 5000,
+  });
+  assert.ok(p);
+  assert.equal(p!.action, "SLEEP");
+  assert.equal(p!.sleepMs, 2500);
+  assert.equal(p!.target, undefined);
+});
+
 test("OrcAssetStore caches verified bytes and rejects sha mismatch", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "orc-assets-"));
   try {

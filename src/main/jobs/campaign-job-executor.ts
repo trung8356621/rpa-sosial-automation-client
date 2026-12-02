@@ -39,7 +39,7 @@ import { requireTitleBinding, resolveJobVariableBindings } from "./job-input-bin
 import { waitForBoundedUiSettle } from "./ui-settle.js";
 import {
   coerceAttachmentNames,
-  snapshotSandboxPostIds,
+  snapshotSandboxBaseline,
   verifySandboxGroupPostWithSettle,
 } from "./sandbox-post-verify.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
@@ -710,9 +710,31 @@ export class CampaignJobExecutor {
 
         let visualFailureShot: FailureScreenshotArtifact | null = null;
         // Pre-submit identity baseline for Sandbox Group posts (new-post proof).
+        // Distinguishes valid empty feed from read failure — never use [] as error fallback.
         let sandboxBaselineIds: string[] | null = null;
         if (verificationMode === "sandbox_post_presence") {
-          sandboxBaselineIds = await snapshotSandboxPostIds(webContents);
+          const baselineSnap = await snapshotSandboxBaseline(webContents);
+          if (!baselineSnap.ok) {
+            // Block Submit / ORC before side effects when baseline cannot be established.
+            return await this.reportTerminal(
+              claim,
+              "failed",
+              baselineSnap.code,
+              `Không thiết lập được pre-submit Sandbox baseline: ${baselineSnap.message}`,
+              {
+                stepsExecuted: 0,
+                output: {
+                  verification_mode: verificationMode,
+                  evidence: `baseline_unavailable:${baselineSnap.code}`,
+                  baseline: baselineSnap,
+                },
+                preCapturedScreenshots: failureScreenshots,
+                attemptedVariants,
+                variantMeta: variant ?? undefined,
+              }
+            );
+          }
+          sandboxBaselineIds = baselineSnap.ids;
         }
         const run = await this.runner.run({
           webContents,
@@ -965,13 +987,32 @@ export class CampaignJobExecutor {
               }
             );
           }
+          if (sandboxBaselineIds == null) {
+            // Defensive: ORC/Submit may already have run — do not conclude succeeded.
+            return await this.reportTerminal(
+              claim,
+              "unknown",
+              "BASELINE_UNAVAILABLE",
+              "Sandbox baseline thiếu sau execution; không kết luận succeeded (có thể đã tạo bài).",
+              {
+                stepsExecuted,
+                output: {
+                  verification_mode: verificationMode,
+                  evidence: "baseline_unavailable:missing_after_execution",
+                },
+                preCapturedScreenshots: failureScreenshots,
+                attemptedVariants,
+                variantMeta: variant ?? undefined,
+              }
+            );
+          }
           sandboxPost = await verifySandboxGroupPostWithSettle({
             webContents,
             postText,
             groupHint: groupHint || null,
             expectedAuthor,
             attachmentNames,
-            baselinePostIds: sandboxBaselineIds ?? [],
+            baselinePostIds: sandboxBaselineIds,
             requireAuthor: true,
             timeoutMs: 8_000,
             intervalMs: 250,

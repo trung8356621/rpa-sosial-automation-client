@@ -4,7 +4,7 @@ import type { AuthScriptStep } from "./auth-script-types.js";
  * Classify Script Creator / Auth manifest steps for Client execution.
  *
  * Script Creator (rpa-social-automation-v2) exports visual ORC steps:
- *   action: CLICK_TARGET | CLICK_AND_TYPE | TYPE_ONLY | WAIT_VERIFY | UPLOAD_FILE | SCROLL
+ *   action: CLICK_TARGET | CLICK_AND_TYPE | TYPE_ONLY | WAIT_VERIFY | UPLOAD_FILE | SCROLL | SLEEP
  *   target: { asset, roi, matchTo?, ocr?, environment? }
  *
  * DOM-compatible Auth steps (flat or target.css/selector) are a separate path.
@@ -48,6 +48,7 @@ const ORC_VISUAL_ACTIONS = new Set([
   "wait_verify",
   "upload_file",
   "scroll",
+  "sleep",
 ]);
 
 const FORBIDDEN_FIELDS = [
@@ -190,7 +191,8 @@ export function classifyAuthStep(step: AuthScriptStep): AuthStepClassification {
     action === "type_only" ||
     action === "wait_verify" ||
     action === "upload_file" ||
-    action === "scroll"
+    action === "scroll" ||
+    action === "sleep"
   ) {
     return {
       kind: "orc_visual",

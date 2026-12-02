@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   coerceAttachmentNames,
+  snapshotSandboxBaseline,
   verifySandboxGroupPost,
   verifySandboxGroupPostWithSettle,
 } from "../src/main/jobs/sandbox-post-verify.js";
@@ -146,6 +147,97 @@ test("coerceAttachmentNames handles array JSON and comma lists", () => {
     coerceAttachmentNames(["D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png"]),
     ["upload-one.png"],
   );
+});
+
+test("baseline read exception is unavailable, not empty array", async () => {
+  const snap = await snapshotSandboxBaseline({
+    executeJavaScript: async () => {
+      throw new Error("synthetic pre-submit read failure");
+    },
+  } as never);
+  assert.equal(snap.ok, false);
+  if (!snap.ok) assert.equal(snap.code, "BASELINE_READ_FAILED");
+});
+
+test("baseline timeout is unavailable", async () => {
+  const snap = await snapshotSandboxBaseline(
+    {
+      executeJavaScript: async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return ["late"];
+      },
+    } as never,
+    { timeoutMs: 30 },
+  );
+  assert.equal(snap.ok, false);
+  if (!snap.ok) assert.equal(snap.code, "BASELINE_TIMEOUT");
+});
+
+test("invalid baseline data is unavailable", async () => {
+  const snap = await snapshotSandboxBaseline({
+    executeJavaScript: async () => ({ not: "array" }),
+  } as never);
+  assert.equal(snap.ok, false);
+  if (!snap.ok) assert.equal(snap.code, "BASELINE_INVALID");
+});
+
+test("baseline unavailable + old duplicate text fails closed", async () => {
+  const evidence = await verifySandboxGroupPost({
+    webContents: mockWc({
+      reason: "ok",
+      matchCount: 1,
+      textMatched: true,
+      authorMatched: true,
+      groupMatched: true,
+      attachmentMatched: null,
+      postPath: "/facebook/groups/product-builders/posts/old",
+      postId: "old",
+      group: "product-builders",
+      author: "Alex Morgan",
+    }),
+    postText: "hello",
+    groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: [],
+    baselineUnavailable: true,
+    baselineUnavailableReason: "BASELINE_READ_FAILED",
+  });
+  assert.equal(evidence.verified, false);
+  assert.match(evidence.evidence, /baseline_unavailable/);
+});
+
+test("valid empty baseline still allows new-post verify", async () => {
+  const snap = await snapshotSandboxBaseline({
+    executeJavaScript: async () => [],
+  } as never);
+  assert.deepEqual(snap, { ok: true, ids: [] });
+  const evidence = await verifySandboxGroupPost({
+    webContents: mockWc({
+      reason: "ok",
+      matchCount: 1,
+      textMatched: true,
+      authorMatched: true,
+      groupMatched: true,
+      attachmentMatched: null,
+      postPath: "/facebook/groups/product-builders/posts/new",
+      postId: "new",
+      group: "product-builders",
+      author: "Alex Morgan",
+    }),
+    postText: "hello",
+    groupHint: "product-builders",
+    expectedAuthor: "Alex Morgan",
+    baselinePostIds: snap.ok ? snap.ids : [],
+  });
+  assert.equal(evidence.verified, true);
+  assert.equal(evidence.post_id, "new");
+});
+
+test("valid populated baseline still works", async () => {
+  const snap = await snapshotSandboxBaseline({
+    executeJavaScript: async () => ["old-a", "old-b"],
+  } as never);
+  assert.deepEqual(snap, { ok: true, ids: ["old-a", "old-b"] });
 });
 
 test("verifySandboxGroupPostWithSettle polls until a new post is bound", async () => {

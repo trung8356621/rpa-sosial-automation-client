@@ -160,6 +160,16 @@ test("Bare CLICK_TARGET without CSS or visual target → unsupported (not DOM)",
   assert.match(c.reason, /CSS selector or Creator visual target/i);
 });
 
+test("Creator SLEEP classifies as orc_visual without asset", () => {
+  const c = classifyAuthStep({
+    action: "SLEEP",
+    sleepMs: 2500,
+  });
+  assert.equal(c.kind, "orc_visual");
+  assert.equal(c.action, "sleep");
+  assert.equal(c.hasImageAsset, false);
+});
+
 test("DOM click with CSS still classifies as dom", () => {
   const c = classifyAuthStep({
     action: "click",
