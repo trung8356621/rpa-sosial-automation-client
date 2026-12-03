@@ -400,7 +400,8 @@ export class AuthScriptRunner {
               mutated,
             };
             if (recoveryFailure) return recoveryFailure;
-            if (params.onVisualStepFailure && !recoveryUsed && !signal?.aborted && Date.now() < deadline) {
+            if (failureCode !== "CLICK_TYPE_FOCUS_UNVERIFIED" && failureCode !== "WAIT_VERIFY_TIMEOUT" &&
+                params.onVisualStepFailure && !recoveryUsed && !signal?.aborted && Date.now() < deadline) {
               const canRetry = payload.action === "WAIT_VERIFY";
               let recovery: "verified" | "unresolved" | "unresolved_after_handler";
               try {

@@ -326,6 +326,11 @@ export class VisualOrcExecutor {
       let searchRegion: Rect | undefined;
       let current = before;
       let match: { x: number; y: number; method?: string; score: number } | undefined;
+      const verifyTimeout = (): VisualStepOutcome => {
+        const code = "WAIT_VERIFY_TIMEOUT";
+        emitDiagnostic("verify_timeout", "verification deadline reached", code, "blocked");
+        return { kind: "blocked", code, message: "WAIT_VERIFY hết thời gian chờ điều kiện." };
+      };
 
       if (matchTo) await clearOcrSearch(this.host.webContents);
 
@@ -360,6 +365,7 @@ export class VisualOrcExecutor {
             return { kind: "blocked", code: "CANCELLED", message: "ORC bị hủy." };
           }
           if (Date.now() > deadline) {
+            if (action === "WAIT_VERIFY") return verifyTimeout();
             return {
               kind: "blocked",
               code: "TIME_LIMIT",
@@ -413,6 +419,7 @@ export class VisualOrcExecutor {
                 candidateCount = Math.max(candidateCount, imgEvent.positions);
               }
             );
+            if (action === "WAIT_VERIFY" && Date.now() > deadline) return verifyTimeout();
             recordTrace(resolved.resolution);
             match = {
               x: resolved.x,
@@ -431,6 +438,15 @@ export class VisualOrcExecutor {
           } catch (error) {
             if (error instanceof TargetNotConfident) recordTrace(error.resolution);
             if (error instanceof OcrTechnicalError) throw error;
+            if (!matchTo && action === "WAIT_VERIFY" && error instanceof TargetNotConfident) {
+              if (Date.now() >= deadline) return verifyTimeout();
+              await sleep(Math.min(120, deadline - Date.now()));
+              if (Date.now() >= deadline) return verifyTimeout();
+              if (signal?.aborted) return { kind: "blocked", code: "CANCELLED", message: "ORC bị hủy." };
+              current = await this.host.capture({ light: true });
+              this.assertViewport(payload.target.environment, current);
+              continue;
+            }
             if (!matchTo || !(error instanceof OcrNotFound)) {
               if (error instanceof TargetNotConfident) {
                 const confirmedNotFound =
@@ -562,6 +578,18 @@ export class VisualOrcExecutor {
         return { kind: "ok", action, x: match.x, y: match.y, method: match.method };
       }
 
+      const focusFailure = (mutated: boolean): VisualStepOutcome => {
+        const code = "CLICK_TYPE_FOCUS_UNVERIFIED";
+        emitDiagnostic("focus_unverified", match.method ?? "ok", code, "blocked");
+        return { kind: "blocked", code, message: "Chưa xác nhận focus đúng ô nhập trước khi gõ.", mutated };
+      };
+      let typingTarget: string | null = null;
+      if (action === "CLICK_AND_TYPE") {
+        if (!text) return { kind: "error", message: "CLICK_AND_TYPE thiếu text/variable binding" };
+        typingTarget = await this.host.captureTypingTarget(match.x, match.y, current.width, current.height);
+        if (!typingTarget) return focusFailure(false);
+        if (signal?.aborted) return { kind: "blocked", code: "CANCELLED", message: "Đã hủy thao tác." };
+      }
       actionDispatched = true;
       onPhase?.("click");
       this.host.click(match.x, match.y, current.width, current.height);
@@ -592,23 +620,20 @@ export class VisualOrcExecutor {
         }
       }
 
-      emitDiagnostic("matched", match.method ?? "ok", null, "ok");
-
-      if (action === "CLICK_AND_TYPE") {
-        await sleep(80);
-        if (!text) {
-          return { kind: "error", message: "CLICK_AND_TYPE thiếu text/variable binding" };
-        }
-        onPhase?.("type");
-        logClientEvent("ORC_TYPE", {
-          stepId: stepId ?? null,
-          action,
-          dispatched: true,
-          valueLength: text.length,
+      if (typingTarget && text) {
+        const sent = await this.host.typeTextAtClickTarget(text, typingTarget, signal, () => {
+          onPhase?.("type");
+          logClientEvent("ORC_TYPE", {
+            stepId: stepId ?? null,
+            action,
+            dispatched: true,
+            valueLength: text.length,
+          });
         });
-        await this.host.typeText(text);
+        if (!sent) return focusFailure(true);
       }
 
+      emitDiagnostic("matched", match.method ?? "ok", null, "ok");
       return { kind: "ok", action, x: match.x, y: match.y, method: match.method };
     } catch (err) {
       if (err instanceof TargetNotConfident) {

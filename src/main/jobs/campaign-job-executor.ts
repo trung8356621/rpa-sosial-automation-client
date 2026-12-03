@@ -1808,8 +1808,9 @@ function mapRunOutcome(run: AuthRunOutcome): {
     case "viewport_mismatch":
       return { status: "failed", code: "VIEWPORT_MISMATCH", message: run.message };
     case "error":
-    default:
-      return { status: "failed", code: "ORC_ERROR", message: run.message };
+      return { status: "failed",
+        code: run.code === "CLICK_TYPE_FOCUS_UNVERIFIED" || run.code === "WAIT_VERIFY_TIMEOUT" ? run.code : "ORC_ERROR",
+        message: run.message };
   }
 }
 

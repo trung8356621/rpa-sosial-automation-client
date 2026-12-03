@@ -3,6 +3,8 @@ import type { WebContents } from "electron";
 import sharp from "sharp";
 import type { Capture, Rect } from "./contracts.js";
 
+const TYPING_TARGET_WORLD = 1002;
+
 /** Map screenshot image coords → WebContents DIP input (Creator geometry semantics). */
 export function imageToInput(
   x: number,
@@ -223,10 +225,69 @@ export class OrcBrowserHost {
 
   /** Keyboard insert into currently focused element (Creator TYPE path lite). */
   async typeText(text: string): Promise<void> {
+    this.sendText(text, true);
+  }
+
+  async captureTypingTarget(x: number, y: number, width: number, height: number): Promise<string | null> {
+    const point = imageToInput(x, y, width, height, this.bounds);
+    const zoom = this.webContents.getZoomFactor();
+    const token = randomUUID();
+    try {
+      const captured = await this.webContents.executeJavaScriptInIsolatedWorld(TYPING_TARGET_WORLD, [{
+        code: `(() => {
+          const hit = document.elementFromPoint(${point.x / zoom}, ${point.y / zoom});
+          const element = hit?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')
+            || hit?.closest('label')?.control;
+          const editable = element?.isContentEditable || element instanceof HTMLTextAreaElement
+            || (element instanceof HTMLInputElement
+              && /^(text|search|tel|url|email|password|number)$/i.test(element.type));
+          if (!editable || element.disabled || element.readOnly) return false;
+          globalThis.__rpaTypingTarget = { element: new WeakRef(element), token: ${JSON.stringify(token)} };
+          return true;
+        })()`,
+      }]);
+      return captured === true ? token : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async typeTextAtClickTarget(text: string, token: string, signal?: AbortSignal, onType?: () => void): Promise<boolean> {
+    // Keep the prior click settle window, then wait briefly for the intended editable to take focus.
+    const deadline = Date.now() + 400;
+    await new Promise(resolve => setTimeout(resolve, 80));
+    while (!signal?.aborted && Date.now() < deadline) {
+      let focused: boolean;
+      try {
+        focused = await this.webContents.executeJavaScriptInIsolatedWorld(TYPING_TARGET_WORLD, [{
+          code: `(() => {
+            const target = globalThis.__rpaTypingTarget;
+            const element = target?.element.deref();
+            if (target?.token !== ${JSON.stringify(token)} || !element?.isConnected ||
+                element.disabled || element.readOnly || !document.hasFocus() ||
+                document.activeElement !== element) return false;
+            delete globalThis.__rpaTypingTarget;
+            return true;
+          })()`,
+        }]) === true;
+      } catch {
+        return false;
+      }
+      if (focused && !signal?.aborted && Date.now() < deadline && this.webContents.isFocused()) {
+        onType?.();
+        this.sendText(text, false);
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    return false;
+  }
+
+  private sendText(text: string, refocus: boolean): void {
     if (!text || text.length > 20_000) {
       throw new Error("Nội dung cần từ 1 đến 20.000 ký tự.");
     }
-    this.webContents.focus();
+    if (refocus) this.webContents.focus();
     for (const ch of text) {
       this.webContents.sendInputEvent({ type: "char", keyCode: ch });
     }
