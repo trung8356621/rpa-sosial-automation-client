@@ -13,7 +13,7 @@ export function createQaBridgeSecurity(options: {
   auditPath: string;
   ttlMs?: number;
 }) {
-  const enabled = options.enabled === true;
+  let enabled = options.enabled === true;
   const token = String(options.token || "");
   const allowlist = (options.allowlist || []).map(normalizeOrigin);
   const auditPath = options.auditPath;
@@ -28,6 +28,7 @@ export function createQaBridgeSecurity(options: {
   }
 
   function assertFreshSession() {
+    assertEnabled();
     if (Date.now() - startedAt > ttlMs) {
       throw Object.assign(new Error("Bridge session expired."), { code: "SESSION_EXPIRED" });
     }
@@ -90,7 +91,8 @@ export function createQaBridgeSecurity(options: {
   }
 
   return {
-    enabled,
+    get enabled() { return enabled; },
+    revoke: () => { enabled = false; },
     sessionId,
     expiresAt: startedAt + ttlMs,
     token,

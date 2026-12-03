@@ -53,6 +53,10 @@ export class CampaignJobWorker {
     this.enabled = enabled;
   }
 
+  isBusy(): boolean {
+    return this.inFlight;
+  }
+
   resume(reason = "resume"): void {
     this.enabled = true;
     if (this.connection.isOnline()) {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
 import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,7 @@ import { CampaignScriptLoader } from "./jobs/campaign-script-loader.js";
 import { createCampaignJobBrowserHost } from "./jobs/browser-host-adapter.js";
 import { KeepAliveNodeService } from "./keepalive/keepalive-node.js";
 import { KeepAliveSyncService } from "./keepalive/keepalive-sync-service.js";
-import type { ClientCommand, BrowserStateSnapshot, ClientNotification } from "../shared/contracts.js";
+import type { ClientCommand, BrowserStateSnapshot, ClientNotification, ClientQaBridgeStatus } from "../shared/contracts.js";
 import { APP_USER_MODEL_ID } from "../shared/windows-notification.js";
 import { sharedBrowserVirtualClipboard } from "./browser/browser-virtual-clipboard.js";
 import { resolveAccountLoginIdentifier } from "./browser/account-credential-actions.js";
@@ -137,7 +137,9 @@ const keepAliveNode = new KeepAliveNodeService(userDataPath, store);
 let keepAliveSync: KeepAliveSyncService | null = null;
 let syncService: BrowserSyncService | null = null;
 let embeddedBrowser: EmbeddedBrowser | null = null;
-let qaBrowserMcpHandle: Awaited<ReturnType<typeof startClientEmbeddedBrowserMcp>> = null;
+let qaBrowserMcpHandle: Awaited<ReturnType<typeof startClientEmbeddedBrowserMcp>> | null = null;
+let qaBridgeOperation: Promise<void> | undefined;
+let qaBridgeConfirming = false;
 let notificationOrchestrator: NotificationOrchestrator | null = null;
 let campaignJobWorker: CampaignJobWorker | null = null;
 
@@ -145,6 +147,82 @@ function hashInstance(value: string) {
   let h = 0;
   for (let i = 0; i < value.length; i++) h = (h * 31 + value.charCodeAt(i)) | 0;
   return h;
+}
+
+const qaBridgeInstanceId = devInstanceId || "client-default";
+
+function qaBridgeLocked(): boolean {
+  const lock = embeddedBrowser?.getViewState().automationLock;
+  return Boolean(campaignJobWorker?.isBusy() || (lock && lock.mode !== "off"));
+}
+
+function qaBridgeStatus(): ClientQaBridgeStatus {
+  const expiresAt = qaBrowserMcpHandle?.expiresAt ?? null;
+  return {
+    instanceId: qaBridgeInstanceId,
+    state: expiresAt === null ? "off" : expiresAt <= Date.now() ? "expired" : "listening",
+    expiresAt,
+    port: qaBrowserMcpHandle?.listener.port ?? null,
+    locked: qaBridgeLocked(),
+  };
+}
+
+async function startQaBridge(embedded: EmbeddedBrowser, runtimeOptIn: boolean): Promise<void> {
+  const configuredPort = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_PORT || 0);
+  const port = runtimeOptIn ? 0 :
+    configuredPort > 0 ? configuredPort : 18181 + (Math.abs(hashInstance(qaBridgeInstanceId)) % 100);
+  qaBrowserMcpHandle = await startClientEmbeddedBrowserMcp({
+    embedded,
+    instanceId: qaBridgeInstanceId,
+    runtimeDir: path.join(userDataPath, "qa-embedded-browser-mcp"),
+    port,
+    runtimeOptIn,
+  });
+  logClientEvent("QA Embedded Browser MCP listening", {
+    instanceId: qaBridgeInstanceId,
+    port: qaBrowserMcpHandle.listener.port,
+  });
+}
+
+async function stopQaBridge(): Promise<void> {
+  const bridge = qaBrowserMcpHandle;
+  qaBrowserMcpHandle = null;
+  await bridge?.stop();
+}
+
+async function toggleQaBridge(win: BrowserWindow, embedded: EmbeddedBrowser, enabled: boolean) {
+  if (qaBridgeOperation || qaBridgeConfirming || isQuitting) throw new Error("QA Bridge đang chuyển trạng thái.");
+  if (qaBridgeLocked()) throw new Error("Chờ Campaign hoặc automation kết thúc trước khi đổi QA Bridge.");
+  if (enabled && qaBridgeStatus().state !== "listening") {
+    qaBridgeConfirming = true;
+    try {
+      const answer = await dialog.showMessageBox(win, {
+        type: "question",
+        title: "AI Agent Integration",
+        message: "Bật QA Bridge cho Client này?",
+        detail: "Cho phép AI Agent kết nối fixture loopback bằng thông tin xác thực tạm thời.",
+        buttons: ["Hủy", "Bật QA Bridge"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (answer.response !== 1 || isQuitting) return qaBridgeStatus();
+      if (qaBridgeLocked()) throw new Error("Chờ Campaign hoặc automation kết thúc trước khi đổi QA Bridge.");
+    } finally {
+      qaBridgeConfirming = false;
+    }
+  } else if (enabled || !qaBrowserMcpHandle) {
+    return qaBridgeStatus();
+  }
+  qaBridgeOperation = (async () => {
+    await stopQaBridge();
+    if (enabled && !isQuitting && !qaBridgeLocked()) await startQaBridge(embedded, true);
+  })();
+  try {
+    await qaBridgeOperation;
+    return qaBridgeStatus();
+  } finally {
+    qaBridgeOperation = undefined;
+  }
 }
 
 function showMainWindow(): void {
@@ -318,13 +396,11 @@ app.on("before-quit", async (event) => {
   if (!isQuitting) {
     event.preventDefault();
     isQuitting = true;
-    if (qaBrowserMcpHandle) {
-      try {
-        await qaBrowserMcpHandle.stop();
-      } catch (e) {
-        logClientError("Error stopping QA browser MCP before quit", e);
-      }
-      qaBrowserMcpHandle = null;
+    try {
+      await qaBridgeOperation?.catch((error) => logClientError("QA bridge transition failed before quit", error));
+      await stopQaBridge();
+    } catch (e) {
+      logClientError("Error stopping QA browser MCP before quit", e);
     }
     if (embeddedBrowser) {
       try {
@@ -369,29 +445,18 @@ async function bootstrap() {
   syncService = new BrowserSyncService(connection, profileManager, broadcastBrowserState);
   embeddedBrowser = new EmbeddedBrowser(mainWindow, profileManager, syncService);
   try {
-    const instanceId = devInstanceId || "client-default";
-    const defaultPort = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_PORT || 0);
-    const port =
-      defaultPort > 0
-        ? defaultPort
-        : 18181 + (Math.abs(hashInstance(instanceId)) % 100);
-    qaBrowserMcpHandle = await startClientEmbeddedBrowserMcp({
-      embedded: embeddedBrowser,
-      instanceId,
-      runtimeDir: path.join(userDataPath, "qa-embedded-browser-mcp"),
-      port,
-    });
-    if (qaBrowserMcpHandle) {
-      logClientEvent("QA Embedded Browser MCP listening", {
-        qaCallUrl: qaBrowserMcpHandle.listener.qaCallUrl,
-        instanceId,
-        port: qaBrowserMcpHandle.listener.port,
-      });
+    if (process.env.RPA_EMBEDDED_BROWSER_MCP === "1") {
+      qaBridgeOperation = startQaBridge(embeddedBrowser, false);
+      try {
+        await qaBridgeOperation;
+      } finally {
+        qaBridgeOperation = undefined;
+      }
       const startUrl = process.env.RPA_EMBEDDED_BROWSER_MCP_START_URL;
       if (startUrl) {
         try {
           await embeddedBrowser.openQaFixtureSurface(startUrl);
-          qaBrowserMcpHandle.host.onBrowserChanged();
+          qaBrowserMcpHandle?.host.onBrowserChanged();
           logClientEvent("QA Embedded Browser MCP fixture surface ready", {
             url: startUrl,
             activeBrowserId: embeddedBrowser.getActiveBrowserId(),
@@ -507,7 +572,6 @@ async function bootstrap() {
     () => mainWindow,
     connection,
     () => {
-      isQuitting = true;
       campaignJobWorker?.destroy();
       keepAliveNode.destroy();
       notificationOrchestrator?.destroy();
@@ -533,10 +597,21 @@ async function bootstrap() {
   });
 
   // IPC command handler
-  ipcMain.handle("client:command", async (_event, cmd: ClientCommand) => {
+  ipcMain.handle("client:command", async (event, cmd: ClientCommand) => {
     switch (cmd.type) {
       case "getConnectionState":
         return connection.getState();
+      case "getQaBridgeStatus":
+      case "setQaBridgeEnabled": {
+        const win = mainWindow;
+        if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+            event.senderFrame !== win.webContents.mainFrame) {
+          throw new Error("QA Bridge chỉ khả dụng từ cửa sổ Client.");
+        }
+        if (cmd.type === "getQaBridgeStatus") return qaBridgeStatus();
+        if (typeof cmd.enabled !== "boolean" || !embeddedBrowser) throw new Error("Yêu cầu QA Bridge không hợp lệ.");
+        return await toggleQaBridge(win, embeddedBrowser, cmd.enabled);
+      }
       case "setEndpoint":
         return await connection.setEndpoint(cmd.endpoint);
       case "connect":

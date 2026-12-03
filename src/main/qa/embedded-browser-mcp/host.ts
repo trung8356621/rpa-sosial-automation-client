@@ -26,6 +26,7 @@ export class ClientEmbeddedBrowserMcpHost {
     private readonly embedded: EmbeddedBrowser,
     private readonly security: QaBridgeSecurity,
     private readonly instanceId: string,
+    private readonly runtimeOptIn = false,
   ) {
     this.bindCurrent();
   }
@@ -95,6 +96,7 @@ export class ClientEmbeddedBrowserMcpHost {
     if (!wc || wc.isDestroyed()) {
       return { browsers: [] as unknown[] };
     }
+    if (this.runtimeOptIn) this.security.assertUrlAllowed(wc.getURL());
     const st = this.embedded.getViewState();
     return {
       browsers: [
@@ -123,6 +125,7 @@ export class ClientEmbeddedBrowserMcpHost {
   getState(browserId = BROWSER_ID, generation?: number) {
     this.assertBrowser(browserId, generation);
     const wc = this.requireLive();
+    if (this.runtimeOptIn) this.security.assertUrlAllowed(wc.getURL());
     const st = this.embedded.getViewState();
     const sessionMeta = this.embedded.getSessionMetadata();
     return {
@@ -324,13 +327,14 @@ export class ClientEmbeddedBrowserMcpHost {
     this.assertInputAllowed();
     this.security.assertUrlAllowed(url);
     const wc = this.requireLive();
+    if (this.runtimeOptIn) this.security.assertUrlAllowed(wc.getURL());
     await wc.loadURL(url);
     await this.security.audit("browser_navigate", { browserId, url: safeUrl(url), generation: this.generation });
     return { ok: true, url: safeUrl(wc.getURL()), generation: this.generation };
   }
 
   async simulateCampaignLock(enabled: boolean) {
-    if (process.env.RPA_EMBEDDED_BROWSER_MCP_ALLOW_LOCK_SIM !== "1") {
+    if (this.runtimeOptIn || process.env.RPA_EMBEDDED_BROWSER_MCP_ALLOW_LOCK_SIM !== "1") {
       throw Object.assign(new Error("Campaign lock simulation is disabled."), { code: "TOOL_DENIED" });
     }
     if (enabled) {

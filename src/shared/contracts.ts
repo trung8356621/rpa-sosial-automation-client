@@ -222,8 +222,18 @@ export interface KeepAliveDiagnostics {
   lastSocketError: string | null;
 }
 
+export type ClientQaBridgeStatus = {
+  instanceId: string;
+  state: "off" | "listening" | "expired";
+  port: number | null;
+  expiresAt: number | null;
+  locked: boolean;
+};
+
 export type ClientCommand =
   | { type: "getConnectionState" }
+  | { type: "getQaBridgeStatus" }
+  | { type: "setQaBridgeEnabled"; enabled: boolean }
   | { type: "setEndpoint"; endpoint: string }
   | { type: "connect"; apiKey: string; endpoint?: string }
   | { type: "disconnect" }

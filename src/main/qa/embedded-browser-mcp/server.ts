@@ -37,6 +37,7 @@ export async function listenClientQaBridge(options: {
       }
       if (req.method === "POST" && req.url === "/qa/call") {
         const body = await readJsonBody(req);
+        security.assertFreshSession();
         const result = await dispatchQaCall(host, body || {});
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true, data: result }));
@@ -54,6 +55,7 @@ export async function listenClientQaBridge(options: {
               code === "STALE_BROWSER" ||
               code === "KEY_DENIED" ||
               code === "INPUT_LOCKED" ||
+              code === "TOOL_DENIED" ||
               code === "BROWSER_GONE"
             ? 403
             : 500;
@@ -71,17 +73,26 @@ export async function listenClientQaBridge(options: {
   });
 
   await new Promise<void>((resolve, reject) => {
-    httpServer.listen(port, "127.0.0.1", (err?: Error) => (err ? reject(err) : resolve()));
+    httpServer.once("error", reject);
+    httpServer.listen(port, "127.0.0.1", () => {
+      httpServer.removeListener("error", reject);
+      resolve();
+    });
   });
-  await security.audit("mcp.listen", { host: "127.0.0.1", port });
+  const address = httpServer.address();
+  if (!address || typeof address === "string") throw new Error("QA bridge has no TCP address.");
+  const boundPort = address.port;
 
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
-    healthUrl: `http://127.0.0.1:${port}/health`,
-    qaCallUrl: `http://127.0.0.1:${port}/qa/call`,
-    port,
+    url: `http://127.0.0.1:${boundPort}/mcp`,
+    healthUrl: `http://127.0.0.1:${boundPort}/health`,
+    qaCallUrl: `http://127.0.0.1:${boundPort}/qa/call`,
+    port: boundPort,
     close: async () => {
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
+      });
     },
   };
 }
