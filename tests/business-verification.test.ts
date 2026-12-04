@@ -35,6 +35,17 @@ test("collection result_type is unsupported in Campaign executor", () => {
   );
 });
 
+test("known-post collection enables only a pinned read-only package", () => {
+  const manifest = { result_type: "collection", collection_type: "known_post_v1", steps: [] };
+  assert.equal(resolveBusinessVerificationMode({ variables: [], manifest }), "known_post_collection");
+  assert.equal(resolveBusinessVerification({
+    variables: [], manifest: { ...manifest, steps: [{ action: "CLICK_TARGET" }] },
+  }).ok, false);
+  assert.equal(resolveBusinessVerification({
+    variables: [], manifest: { ...manifest, business_verification: "wordpress_draft" },
+  }).ok, false);
+});
+
 test("explicit business_verification overrides variable heuristic", () => {
   assert.equal(
     resolveBusinessVerificationMode({

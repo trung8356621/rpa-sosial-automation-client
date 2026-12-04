@@ -761,3 +761,62 @@ test("collection result_type fails closed without inventing success", async () =
   assert.equal(out.status, "failed");
   assert.equal(out.code, "BUSINESS_VERIFICATION_UNSUPPORTED");
 });
+
+test("known-post Campaign delivers partial collection without entering the ORC runner", async () => {
+  const site = "http://127.0.0.1:18846/facebook/groups/group";
+  const permalink = site + "/posts/post";
+  let browsed = "";
+  let locked = false;
+  const webContents = {
+    id: 1,
+    isDestroyed: () => false,
+    executeJavaScriptInIsolatedWorld: async () => {
+      assert.equal(locked, true);
+      return {
+        kind: "observed", post: { content: "QA" },
+        comments: Array.from({ length: 250 }, (_, i) => ({ comment_id: String(i), parent_comment_id: null, content: null })),
+        incomplete: true,
+      };
+    },
+  };
+  const host = {
+    open: async () => undefined,
+    navigate: async (url: string) => { browsed = url; },
+    getWebContents: () => webContents,
+    lock: async () => { locked = true; },
+    release: async () => { locked = false; },
+    findProfileForJob: () => ({
+      ok: true as const, browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", partition: "persist:rpa-client-bbbb",
+    }),
+    loadAccount: async () => ({ siteUrl: site }),
+  };
+  const loader = new CampaignScriptLoader(undefined, async (claim) => ({
+    kind: "ok",
+    release: parseCampaignActionRelease(sampleRelease({
+      package_key: claim.script_id,
+      manifest: { result_type: "collection", collection_type: "known_post_v1", variables: [], assets: [], steps: [] },
+    }))!,
+    pinned: resolveClaimScriptPin(claim)!,
+  }));
+  let delivered: Record<string, unknown> | undefined;
+  const api = {
+    ack: async () => ({ ok: true }),
+    progress: async () => ({ ok: true }),
+    result: async (_job: string, body: Record<string, unknown>) => {
+      delivered = body;
+      return { ok: true, idempotent: false };
+    },
+  };
+  const runner = { run: async () => { assert.fail("Collector must not enter the ORC runner"); } };
+  const out = await new CampaignJobExecutor(api as never, loader, host as never, runner as never).execute(sampleClaim({
+    site_key: "127.0.0.1",
+    input: { target_permalink: permalink, target_post: "post" },
+  }));
+  assert.equal(browsed, permalink);
+  assert.equal(locked, false);
+  assert.equal(out.code, "COLLECTION_PARTIAL");
+  assert.equal(delivered?.status, "failed");
+  const collection = (delivered?.output as { collection: { status: string } }).collection;
+  assert.equal(collection.status, "partial");
+});

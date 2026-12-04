@@ -4,6 +4,7 @@ export type BusinessVerificationMode =
   | "wordpress_draft"
   | "status_execution"
   | "sandbox_post_presence"
+  | "known_post_collection"
   | "unsupported_collection";
 
 export type BusinessVerificationFailureCode =
@@ -76,7 +77,7 @@ function readVerifierField(manifest: Record<string, unknown>, key: string): Veri
  * - Verifier declared + unsupported / wrong type → reject (no status_execution fallback).
  * - Conflicting business_verification vs verification_mode → reject.
  * - Unknown result_type → reject.
- * - result_type=collection → unsupported_collection (Campaign executor has no collector).
+ * - Only the explicitly versioned known-post collector is executable.
  */
 export function resolveBusinessVerification(params: {
   variables: AuthScriptVariable[];
@@ -113,6 +114,14 @@ export function resolveBusinessVerification(params: {
   }
 
   if (resultType === "collection") {
+    if (manifest.collection_type === "known_post_v1") {
+      const steps = manifest.steps;
+      if (!Array.isArray(steps) || steps.length !== 0 ||
+          Object.hasOwn(manifest, "business_verification") || Object.hasOwn(manifest, "verification_mode")) {
+        return { ok: false, code: "BUSINESS_VERIFICATION_INVALID", reason: "Known-post collection requires an empty action list and no write verifier." };
+      }
+      return { ok: true, mode: "known_post_collection", source: "result_type_collection" };
+    }
     return { ok: true, mode: "unsupported_collection", source: "result_type_collection" };
   }
 

@@ -44,6 +44,7 @@ import {
   verifySandboxGroupPostWithSettle,
 } from "./sandbox-post-verify.js";
 import { verifyWordPressDraft } from "./wordpress-draft-verify.js";
+import { collectKnownPost, resolveKnownPostTarget } from "./known-post-collector.js";
 
 export type CampaignJobBrowserHost = {
   prepareForExecution?: (browserId: string) => void | Promise<void>;
@@ -567,7 +568,14 @@ export class CampaignJobExecutor {
         const verificationMode: BusinessVerificationMode = verification.mode;
 
         const entryContext = pull.executionContext ?? claim.execution_context;
-        const resolvedEntryUrl = entryContext?.resolvedUrl?.trim() || "";
+        const collectionTarget = verificationMode === "known_post_collection"
+          ? resolveKnownPostTarget(claim.input, account.siteUrl ?? undefined, claim.site_key ?? undefined)
+          : null;
+        if (verificationMode === "known_post_collection" && (!collectionTarget || isVariantGroup)) {
+          return await this.reportTerminal(claim, "failed", "COLLECTION_IDENTITY_UNVERIFIED",
+            "Known-post collection requires a pinned post within the bound Sandbox group.", { stepsExecuted: 0 });
+        }
+        const resolvedEntryUrl = collectionTarget?.url ?? (entryContext?.resolvedUrl?.trim() || "");
         const hasNavigateStep =
           Array.isArray(pull.release.manifest.steps) &&
           pull.release.manifest.steps.some((s) => {
@@ -671,6 +679,24 @@ export class CampaignJobExecutor {
           // Immediate lease heartbeat — short jobs finish before the 20s interval.
           sendProgressHeartbeat();
           progressTimer = setInterval(sendProgressHeartbeat, PROGRESS_INTERVAL_MS);
+        }
+
+        if (collectionTarget) {
+          if (this.host.getWebContents()?.id !== webContents.id) {
+            return await this.reportTerminal(claim, "failed", "COLLECTION_IDENTITY_UNVERIFIED",
+              "Collection WebContents changed.", { stepsExecuted: 0 });
+          }
+          const result = await collectKnownPost(webContents, collectionTarget, abort.signal);
+          if (result.kind !== "collected") {
+            return await this.reportTerminal(claim, "failed", "COLLECTION_" + result.kind.toUpperCase(),
+              "Collection could not read the pinned post.", { stepsExecuted: 0 });
+          }
+          const complete = result.data.status === "complete";
+          return await this.reportTerminal(claim, complete ? "succeeded" : "failed", complete ? "OK" : "COLLECTION_PARTIAL",
+            complete ? "Post collected." : "Post collected with partial coverage.", {
+              stepsExecuted: 1,
+              output: { collection: result.data, execution_digest: pull.pinned.execution_digest },
+            });
         }
 
         if (fallbackFromLanguage && variant) {
