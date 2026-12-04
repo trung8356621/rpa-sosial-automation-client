@@ -12,6 +12,7 @@ import {
   parseCampaignActionRelease,
 } from "../src/main/jobs/campaign-script-loader.js";
 import { CampaignJobExecutor } from "../src/main/jobs/campaign-job-executor.js";
+import { resolveKnownPostTarget } from "../src/main/jobs/known-post-collector.js";
 import { JobAttemptIdempotencyStore } from "../src/main/jobs/idempotency.js";
 import {
   flattenJobInput,
@@ -789,7 +790,7 @@ test("known-post Campaign delivers partial collection without entering the ORC r
       ok: true as const, browserId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
       accountId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", partition: "persist:rpa-client-bbbb",
     }),
-    loadAccount: async () => ({ siteUrl: site }),
+    loadAccount: async () => ({ siteUrl: new URL(site).origin }),
   };
   const loader = new CampaignScriptLoader(undefined, async (claim) => ({
     kind: "ok",
@@ -798,6 +799,7 @@ test("known-post Campaign delivers partial collection without entering the ORC r
       manifest: { result_type: "collection", collection_type: "known_post_v1", variables: [], assets: [], steps: [] },
     }))!,
     pinned: resolveClaimScriptPin(claim)!,
+    executionContext: { resolvedUrl: permalink + "?chaos=0" },
   }));
   let delivered: Record<string, unknown> | undefined;
   const api = {
@@ -819,4 +821,14 @@ test("known-post Campaign delivers partial collection without entering the ORC r
   assert.equal(delivered?.status, "failed");
   const collection = (delivered?.output as { collection: { status: string } }).collection;
   assert.equal(collection.status, "partial");
+});
+
+test("Collector uses the pinned Action group when Account API returns only the Registry origin", () => {
+  const origin = "http://127.0.0.1:18846";
+  const target_permalink = origin + "/facebook/groups/allowed/posts/post";
+  const input = { target_permalink, target_post: "post" };
+  assert.equal(resolveKnownPostTarget(input, origin, "site", target_permalink)?.group, "allowed");
+  assert.equal(resolveKnownPostTarget(input, origin, "site", origin + "/facebook/groups/other/posts/post"), null);
+  assert.equal(resolveKnownPostTarget(input, origin, "site", target_permalink.replace("18846", "18847")), null);
+  assert.equal(resolveKnownPostTarget(input, origin, "site"), null);
 });

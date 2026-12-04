@@ -569,7 +569,7 @@ export class CampaignJobExecutor {
 
         const entryContext = pull.executionContext ?? claim.execution_context;
         const collectionTarget = verificationMode === "known_post_collection"
-          ? resolveKnownPostTarget(claim.input, account.siteUrl ?? undefined, claim.site_key ?? undefined)
+          ? resolveKnownPostTarget(claim.input, account.siteUrl ?? undefined, claim.site_key ?? undefined, entryContext?.resolvedUrl)
           : null;
         if (verificationMode === "known_post_collection" && (!collectionTarget || isVariantGroup)) {
           return await this.reportTerminal(claim, "failed", "COLLECTION_IDENTITY_UNVERIFIED",

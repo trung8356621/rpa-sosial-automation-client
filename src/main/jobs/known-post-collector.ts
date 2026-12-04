@@ -1,6 +1,6 @@
 import type { WebContents } from "electron";
 
-export function resolveKnownPostTarget(input: unknown, siteUrl: string | undefined, siteKey: string | undefined) {
+export function resolveKnownPostTarget(input: unknown, siteUrl: string | undefined, siteKey: string | undefined, actionUrl?: string) {
   if (!input || typeof input !== "object" || !siteUrl || !siteKey) return null;
   const fields = input as Record<string, unknown>;
   if (typeof fields.target_permalink !== "string" || typeof fields.target_post !== "string") return null;
@@ -8,7 +8,11 @@ export function resolveKnownPostTarget(input: unknown, siteUrl: string | undefin
     const url = new URL(fields.target_permalink);
     const site = new URL(siteUrl);
     const match = /^\/facebook\/groups\/([a-zA-Z0-9_-]+)\/posts\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
-    const siteGroup = /^\/facebook\/groups\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(site.pathname)?.[1];
+    const groupFrom = (pathname: string) => /^\/facebook\/groups\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1];
+    const action = actionUrl ? new URL(actionUrl) : null;
+    if (action && (action.origin !== site.origin || action.username || action.password)) return null;
+    const siteGroup = groupFrom(site.pathname) ?? (action && groupFrom(action.pathname));
+    if (action && groupFrom(action.pathname) !== siteGroup) return null;
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password ||
         url.origin !== site.origin || !match || match[1] !== siteGroup || match[2] !== fields.target_post) return null;
     return { url: url.origin + url.pathname, group: match[1], postId: match[2], siteKey };
