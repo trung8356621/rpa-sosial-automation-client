@@ -125,6 +125,10 @@ export class VisualOrcExecutor {
     const { payload, template, text, stepId, stepName, authorizedSiteUrl, signal, onPhase } = params;
     const action = payload.action;
 
+    if (payload.writeIdentity !== undefined && (payload.targetSource === "recovery_runtime" ||
+        payload.inputMethod === "clipboard" || (action !== "CLICK_TARGET" && action !== "CLICK_AND_TYPE")))
+      return { kind: "blocked", code: WRITE_IDENTITY_ERROR, message: WRITE_IDENTITY_ERROR };
+
     if (payload.targetSource === "recovery_runtime") {
       const point = params.recoveryTarget;
       if (action !== "CLICK_TARGET" || payload.target || !point || !point.canDispatch() || signal?.aborted ||
