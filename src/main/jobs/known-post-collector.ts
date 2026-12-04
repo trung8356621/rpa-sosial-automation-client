@@ -1,5 +1,15 @@
 import type { WebContents } from "electron";
 
+function parsePostPath(path: string) {
+  const facebook = /^\/facebook\/groups\/([a-zA-Z0-9_-]+)\/posts\/([a-zA-Z0-9_-]+)$/.exec(path);
+  if (facebook) return { platform: "facebook", scope: facebook[1], group: facebook[1], postId: facebook[2] } as const;
+  const linkedin = /^\/linkedin\/feed\/update\/([a-zA-Z0-9_-]+)$/.exec(path);
+  if (linkedin) return { platform: "linkedin", scope: "linkedin", group: null, postId: linkedin[1] } as const;
+  const threads = /^\/threads\/@([a-zA-Z0-9_-]+)\/post\/([a-zA-Z0-9_-]+)$/.exec(path);
+  if (threads) return { platform: "threads", scope: threads[1], group: null, postId: threads[2] } as const;
+  return null;
+}
+
 export function resolveKnownPostTarget(input: unknown, siteUrl: string | undefined, siteKey: string | undefined, actionUrl?: string) {
   if (!input || typeof input !== "object" || !siteUrl || !siteKey) return null;
   const fields = input as Record<string, unknown>;
@@ -7,15 +17,20 @@ export function resolveKnownPostTarget(input: unknown, siteUrl: string | undefin
   try {
     const url = new URL(fields.target_permalink);
     const site = new URL(siteUrl);
-    const match = /^\/facebook\/groups\/([a-zA-Z0-9_-]+)\/posts\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
-    const groupFrom = (pathname: string) => /^\/facebook\/groups\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1];
+    const post = parsePostPath(url.pathname);
+    if (!post) return null;
+    const scopeFrom = (pathname: string) => {
+      if (post.platform === "facebook") return /^\/facebook\/groups\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1];
+      if (post.platform === "threads") return /^\/threads\/@([a-zA-Z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1];
+      return /^\/linkedin(?:\/|$)/.test(pathname) ? "linkedin" : undefined;
+    };
     const action = actionUrl ? new URL(actionUrl) : null;
     if (action && (action.origin !== site.origin || action.username || action.password)) return null;
-    const siteGroup = groupFrom(site.pathname) ?? (action && groupFrom(action.pathname));
-    if (action && groupFrom(action.pathname) !== siteGroup) return null;
+    const boundScope = scopeFrom(site.pathname) ?? (action && scopeFrom(action.pathname));
+    if (action && scopeFrom(action.pathname) !== boundScope) return null;
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password ||
-        url.origin !== site.origin || !match || match[1] !== siteGroup || match[2] !== fields.target_post) return null;
-    return { url: url.origin + url.pathname, group: match[1], postId: match[2], siteKey };
+        url.origin !== site.origin || post.scope !== boundScope || post.postId !== fields.target_post) return null;
+    return { url: url.origin + url.pathname, platform: post.platform, group: post.group, postId: post.postId, siteKey };
   } catch {
     return null;
   }
@@ -61,7 +76,7 @@ function scanDetail(target: Target) {
   if (expansion) expansion.click();
   else if (more) more.scrollIntoView({ block: "nearest" });
   const metric = [...post.querySelectorAll(".post-actions button")].map(text)
-    .map((label) => /^Comment(?:s)? · (\d+)$/.exec(label ?? "")).find(Boolean);
+    .map((label) => /^(?:Comments?|Repl(?:y|ies)) · (\d+)$/.exec(label ?? "")).find(Boolean);
   return {
     kind: "observed",
     post: {
@@ -111,7 +126,7 @@ export async function collectKnownPost(webContents: WebContents, target: Target,
   return {
     kind: "collected",
     data: {
-      version: 1, platform: "facebook", site_key: target.siteKey, group: target.group,
+      version: 1, platform: target.platform, site_key: target.siteKey, group: target.group,
       post_id: target.postId, permalink: target.url, observed_at: new Date().toISOString(),
       status: coverage, coverage: { comments: coverage, stop_reason: reason },
       post: observed.post, comments: [...records.values()],

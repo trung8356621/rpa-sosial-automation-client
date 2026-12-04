@@ -832,3 +832,13 @@ test("Collector uses the pinned Action group when Account API returns only the R
   assert.equal(resolveKnownPostTarget(input, origin, "site", target_permalink.replace("18846", "18847")), null);
   assert.equal(resolveKnownPostTarget(input, origin, "site"), null);
 });
+
+test("known-post Collector keeps LinkedIn network and Threads profile bound to the Action Path", () => {
+  const origin = "http://127.0.0.1:18846";
+  const linkedin = origin + "/linkedin/feed/update/post";
+  const threads = origin + "/threads/@allowed/post/post";
+  assert.equal(resolveKnownPostTarget({ target_permalink: linkedin, target_post: "post" }, origin, "site", linkedin)?.platform, "linkedin");
+  assert.equal(resolveKnownPostTarget({ target_permalink: threads, target_post: "post" }, origin, "site", threads)?.platform, "threads");
+  assert.equal(resolveKnownPostTarget({ target_permalink: threads, target_post: "post" }, origin, "site", linkedin), null);
+  assert.equal(resolveKnownPostTarget({ target_permalink: threads, target_post: "post" }, origin, "site", threads.replace("@allowed", "@other")), null);
+});
