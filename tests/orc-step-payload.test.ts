@@ -8,6 +8,20 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+test("scoped write requires a complete, bound identity and keeps legacy writes unchanged", () => {
+  const step = {
+    action: "CLICK_AND_TYPE_SCOPED",
+    target: { asset: "editor.png", roi: { x: 1, y: 2, width: 20, height: 10 } },
+    writeIdentity: { version: 1, permalink: { variable: "permalink" }, postId: "p1", parentId: null },
+  };
+  assert.deepEqual(authStepToVisualPayload(step, { permalink: "http://127.0.0.1:18844/posts/p1" })?.writeIdentity,
+    { version: 1, permalink: "http://127.0.0.1:18844/posts/p1", postId: "p1", parentId: null });
+  assert.throws(() => authStepToVisualPayload(step), /WRITE_IDENTITY_UNVERIFIED/);
+  assert.throws(() => authStepToVisualPayload({ ...step, writeIdentity: null }), /WRITE_IDENTITY_UNVERIFIED/);
+  assert.throws(() => authStepToVisualPayload({ ...step, action: "CLICK_AND_TYPE" }), /WRITE_IDENTITY_UNVERIFIED/);
+  assert.equal(authStepToVisualPayload({ action: "CLICK_TARGET", target: step.target })?.writeIdentity, undefined);
+});
+
 test("authStepToVisualPayload preserves Creator CLICK_TARGET schema", () => {
   const p = authStepToVisualPayload({
     id: "step-click",
