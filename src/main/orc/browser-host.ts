@@ -1,3 +1,4 @@
+import { identityProbe, WRITE_IDENTITY_ERROR, type BoundWriteIdentity } from "../../shared/write-identity.js";
 import { randomUUID } from "node:crypto";
 import type { WebContents } from "electron";
 import sharp from "sharp";
@@ -252,7 +253,18 @@ export class OrcBrowserHost {
     }
   }
 
-  async typeTextAtClickTarget(text: string, token: string, signal?: AbortSignal, onType?: () => void): Promise<boolean> {
+  async verifyWriteIdentity(identity: BoundWriteIdentity, action: string, x: number, y: number,
+    width: number, height: number, focused = false): Promise<boolean> {
+    const point = imageToInput(x, y, width, height, this.bounds);
+    const zoom = this.webContents.getZoomFactor();
+    const phase = focused ? "focused-input" : action === "CLICK_TARGET" ? "submit" : "input-hit";
+    return await this.webContents.executeJavaScriptInIsolatedWorld(1003, [{
+      code: identityProbe(identity, { x: point.x / zoom, y: point.y / zoom }, phase),
+    }]).catch(() => false) === true;
+  }
+
+  async typeTextAtClickTarget(text: string, token: string, signal?: AbortSignal, onType?: () => void,
+    verifyIdentity?: () => Promise<boolean>): Promise<boolean> {
     // Keep the prior click settle window, then wait briefly for the intended editable to take focus.
     const deadline = Date.now() + 400;
     await new Promise(resolve => setTimeout(resolve, 80));
@@ -274,6 +286,8 @@ export class OrcBrowserHost {
         return false;
       }
       if (focused && !signal?.aborted && Date.now() < deadline && this.webContents.isFocused()) {
+        if (verifyIdentity && !await verifyIdentity()) throw new Error(WRITE_IDENTITY_ERROR);
+        if (signal?.aborted || !this.webContents.isFocused()) return false;
         onType?.();
         this.sendText(text, false);
         return true;

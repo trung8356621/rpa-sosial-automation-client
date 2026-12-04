@@ -1,3 +1,4 @@
+import type { BoundWriteIdentity } from "../../shared/write-identity.js";
 /**
  * Minimal Script Creator execution contracts (ORC-relevant slice).
  * Baseline: rpa-social-automation-v2 @ 8c06ef86179d7f90c21bdba81bf6a768227e148e
@@ -46,6 +47,7 @@ export type VisualTarget = {
 
 export type Payload = {
   action: Action;
+  writeIdentity?: BoundWriteIdentity;
   variableId?: string;
   text?: string;
   inputMethod?: "keyboard" | "clipboard";

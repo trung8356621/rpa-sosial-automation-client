@@ -1,3 +1,4 @@
+import { WRITE_IDENTITY_ERROR } from "../../shared/write-identity.js";
 import type { WebContents } from "electron";
 import type { AuthReleasePulled, AuthScriptStep, AuthScriptVariable } from "./auth-script-types.js";
 import {
@@ -248,6 +249,9 @@ export class AuthScriptRunner {
         const stepNumber = i + 1;
         const totalSteps = steps.length;
 
+        if (kind !== "orc_visual" && (Object.hasOwn(step, "writeIdentity") ||
+            (step.payload && typeof step.payload === "object" && Object.hasOwn(step.payload, "writeIdentity"))))
+          return { kind: "error", message: WRITE_IDENTITY_ERROR, code: WRITE_IDENTITY_ERROR, stepsExecuted, stepIndex: i };
         if (kind === "dom") {
           params.onProgress?.({ kind: "step_phase", stepNumber, totalSteps, phase: "DOM" });
           await executeDomStep(webContents, step, bindings.values, deadline);
@@ -260,7 +264,12 @@ export class AuthScriptRunner {
               stepIndex: i,
             };
           }
-          const payload = authStepToVisualPayload(step);
+          let payload: ReturnType<typeof authStepToVisualPayload>;
+          try {
+            payload = authStepToVisualPayload(step, bindings.values);
+          } catch {
+            return { kind: "error", message: WRITE_IDENTITY_ERROR, code: WRITE_IDENTITY_ERROR, stepsExecuted, stepIndex: i };
+          }
           if (!payload) {
             return {
               kind: "error",
@@ -400,7 +409,7 @@ export class AuthScriptRunner {
               mutated,
             };
             if (recoveryFailure) return recoveryFailure;
-            if (failureCode !== "CLICK_TYPE_FOCUS_UNVERIFIED" && failureCode !== "WAIT_VERIFY_TIMEOUT" &&
+            if (failureCode !== WRITE_IDENTITY_ERROR && failureCode !== "CLICK_TYPE_FOCUS_UNVERIFIED" && failureCode !== "WAIT_VERIFY_TIMEOUT" &&
                 params.onVisualStepFailure && !recoveryUsed && !signal?.aborted && Date.now() < deadline) {
               const canRetry = payload.action === "WAIT_VERIFY";
               let recovery: "verified" | "unresolved" | "unresolved_after_handler";

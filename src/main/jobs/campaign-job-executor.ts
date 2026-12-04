@@ -1,3 +1,4 @@
+import { WRITE_IDENTITY_ERROR } from "../../shared/write-identity.js";
 import { readFile } from "node:fs/promises";
 import type { WebContents } from "electron";
 import { validateAuthNavigationTarget } from "../auth/auth-navigation.js";
@@ -1809,7 +1810,7 @@ function mapRunOutcome(run: AuthRunOutcome): {
       return { status: "failed", code: "VIEWPORT_MISMATCH", message: run.message };
     case "error":
       return { status: "failed",
-        code: run.code === "CLICK_TYPE_FOCUS_UNVERIFIED" || run.code === "WAIT_VERIFY_TIMEOUT" ? run.code : "ORC_ERROR",
+        code: run.code === WRITE_IDENTITY_ERROR || run.code === "CLICK_TYPE_FOCUS_UNVERIFIED" || run.code === "WAIT_VERIFY_TIMEOUT" ? run.code : "ORC_ERROR",
         message: run.message };
   }
 }

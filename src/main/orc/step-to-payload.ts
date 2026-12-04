@@ -1,3 +1,4 @@
+import { bindWriteIdentity, WRITE_IDENTITY_ERROR } from "../../shared/write-identity.js";
 import type { AuthScriptStep } from "../auth/auth-script-types.js";
 import type { Action, Payload, Rect, VisualTarget } from "./contracts.js";
 
@@ -17,6 +18,8 @@ function asAction(raw: unknown): Action | null {
     .trim()
     .toUpperCase()
     .replace(/-/g, "_");
+  if (a === "CLICK_AND_TYPE_SCOPED") return "CLICK_AND_TYPE";
+  if (a === "CLICK_TARGET_SCOPED") return "CLICK_TARGET";
   if (
     a === "CLICK_TARGET" ||
     a === "CLICK_AND_TYPE" ||
@@ -44,12 +47,14 @@ function asRect(raw: unknown): Rect | null {
 }
 
 /** Map Script Creator / Auth opaque step → Creator Payload (no CSS invention). */
-export function authStepToVisualPayload(step: AuthScriptStep): Payload | null {
+export function authStepToVisualPayload(step: AuthScriptStep, values: Readonly<Record<string, unknown>> = {}): Payload | null {
   const payloadNest =
     step.payload && typeof step.payload === "object"
       ? (step.payload as Record<string, unknown>)
       : null;
-  const action = asAction(step.action ?? payloadNest?.action);
+  const rawAction = step.action ?? payloadNest?.action;
+  const wireAction = String(rawAction ?? "").trim().toUpperCase().replace(/-/g, "_");
+  const action = asAction(rawAction);
   if (!action) return null;
   if (!VISUAL_ACTIONS.has(action.toLowerCase())) return null;
 
@@ -114,8 +119,14 @@ export function authStepToVisualPayload(step: AuthScriptStep): Payload | null {
     }
   }
 
+  const identity = Object.hasOwn(step, "writeIdentity") ? step.writeIdentity : payloadNest?.writeIdentity;
+  const scoped = Object.hasOwn(step, "writeIdentity") || (payloadNest && Object.hasOwn(payloadNest, "writeIdentity"));
+  if (Boolean(scoped) !== wireAction.endsWith("_SCOPED")) throw new Error(WRITE_IDENTITY_ERROR);
+  if (scoped && (step.inputMethod === "clipboard" || payloadNest?.inputMethod === "clipboard"))
+    throw new Error(WRITE_IDENTITY_ERROR);
   return {
     action,
+    ...(scoped ? { writeIdentity: bindWriteIdentity(identity, action, values) } : {}),
     target,
     text: typeof step.value === "string" ? step.value : typeof payloadNest?.text === "string" ? payloadNest.text : undefined,
     inputMethod:

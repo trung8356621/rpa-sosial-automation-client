@@ -188,6 +188,8 @@ export function classifyAuthStep(step: AuthScriptStep): AuthStepClassification {
   // Explicit Creator visual actions that never map to DOM fill/click selectors.
   if (
     action === "click_and_type" ||
+    action === "click_and_type_scoped" ||
+    action === "click_target_scoped" ||
     action === "type_only" ||
     action === "wait_verify" ||
     action === "upload_file" ||

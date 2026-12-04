@@ -1,3 +1,4 @@
+import { WRITE_IDENTITY_ERROR } from "../../shared/write-identity.js";
 import type { WebContents } from "electron";
 import sharp from "sharp";
 import type { Payload, Rect, ResolutionTrace, VisualEnvironment } from "./contracts.js";
@@ -590,6 +591,12 @@ export class VisualOrcExecutor {
         if (!typingTarget) return focusFailure(false);
         if (signal?.aborted) return { kind: "blocked", code: "CANCELLED", message: "Đã hủy thao tác." };
       }
+      const identity = payload.writeIdentity;
+      const verifyIdentity = identity ? (focused = false) =>
+        this.host.verifyWriteIdentity(identity, action, match.x, match.y, current.width, current.height, focused)
+        : undefined;
+      if (verifyIdentity && !await verifyIdentity()) throw new Error(WRITE_IDENTITY_ERROR);
+      if (signal?.aborted) return { kind: "blocked", code: "CANCELLED", message: "Đã hủy thao tác." };
       actionDispatched = true;
       onPhase?.("click");
       this.host.click(match.x, match.y, current.width, current.height);
@@ -629,13 +636,17 @@ export class VisualOrcExecutor {
             dispatched: true,
             valueLength: text.length,
           });
-        });
+        }, verifyIdentity ? () => verifyIdentity(true) : undefined);
         if (!sent) return focusFailure(true);
       }
 
       emitDiagnostic("matched", match.method ?? "ok", null, "ok");
       return { kind: "ok", action, x: match.x, y: match.y, method: match.method };
     } catch (err) {
+      if (err instanceof Error && err.message === WRITE_IDENTITY_ERROR) {
+        emitDiagnostic("not_confident", WRITE_IDENTITY_ERROR, WRITE_IDENTITY_ERROR, "blocked");
+        return { kind: "blocked", code: WRITE_IDENTITY_ERROR, message: WRITE_IDENTITY_ERROR, mutated: actionDispatched };
+      }
       if (err instanceof TargetNotConfident) {
         const { code, matchResult } = classifyTargetNotConfident(err, false);
         emitDiagnostic(matchResult, err.message, err.message, "blocked");
